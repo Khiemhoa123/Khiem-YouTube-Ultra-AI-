@@ -92,6 +92,12 @@ def main():
     ffprobe = locate_binary("ffprobe.exe")
     if not ffmpeg or not ffprobe:
         raise RuntimeError("Thiếu ffmpeg.exe hoặc ffprobe.exe. Cài FFmpeg trên máy chính rồi build lại.")
+    ytdlp = locate_binary("yt-dlp.exe")
+    deno = locate_binary("deno.exe")
+    if not ytdlp or not deno:
+        raise RuntimeError("Thiếu yt-dlp.exe hoặc deno.exe. Dùng bộ công cụ YouTube đã kiểm tra ở thư mục tools trước khi build V12.2.")
+    for binary in (ytdlp, deno):
+        subprocess.run([str(binary), "--version"], check=True, timeout=15)
     for kind, path in models.items():
         say("Model " + kind + ": " + str(path))
     say("FFmpeg: " + str(ffmpeg))
@@ -107,7 +113,7 @@ def main():
         "from pathlib import Path\n"
         "base = Path(getattr(sys, '_MEIPASS', Path(sys.executable).parent))\n"
         "binpath = base / 'tools' / 'ffmpeg'\n"
-        "os.environ['PATH'] = str(binpath) + os.pathsep + os.environ.get('PATH', '')\n"
+        "os.environ['PATH'] = os.pathsep.join([str(base / 'tools'), str(binpath), os.environ.get('PATH', '')])\n"
         "os.environ['CAPCUT_AI_MODELS'] = str(base / 'models')\n",
         encoding="utf-8"
     )
@@ -137,12 +143,9 @@ def main():
         add_data(path, "models/" + kind)
     add_data(ffmpeg, "tools/ffmpeg")
     add_data(ffprobe, "tools/ffmpeg")
-    # Optional executable: frozen app must not call itself with -m yt_dlp.
-    ytdlp = locate_binary("yt-dlp.exe")
-    if ytdlp:
-        add_data(ytdlp, "tools")
-    else:
-        say("AUTO MEDIA: thiếu yt-dlp.exe; ảnh/nguồn local vẫn chạy, YouTube cần exe ở tools hoặc PATH.")
+    # Bundle the tested external downloader and JavaScript runtime.
+    add_data(ytdlp, "tools")
+    add_data(deno, "tools")
     for folder in ("template",):
         if (ROOT / folder).is_dir():
             add_data(ROOT / folder, folder)
@@ -169,7 +172,9 @@ def main():
     checks = [exe, internal / "models" / "clip" / "config.json",
               internal / "models" / "whisper" / "model.bin",
               internal / "tools" / "ffmpeg" / "ffmpeg.exe",
-              internal / "tools" / "ffmpeg" / "ffprobe.exe"]
+              internal / "tools" / "ffmpeg" / "ffprobe.exe",
+              internal / "tools" / "yt-dlp.exe",
+              internal / "tools" / "deno.exe"]
     missing_files = [str(x) for x in checks if not x.is_file()]
     if missing_files:
         raise RuntimeError("Đóng gói thiếu file: " + "; ".join(missing_files))
@@ -190,7 +195,7 @@ def main():
     (output / "README_PORTABLE.txt").write_text(
         "KHIEM YOUTUBE PORTABLE FULL OFFLINE\n"
         "Chép toàn bộ thư mục KhiemYoutube sang máy khác, chạy KhiemYoutube.exe.\n"
-        "Đã kèm CLIP, Whisper, FFmpeg, FFprobe và thư viện Python được PyInstaller thu thập.\n"
+        "Đã kèm CLIP, Whisper, FFmpeg, FFprobe, yt-dlp, Deno và thư viện Python được PyInstaller thu thập.\n"
         "GPU NVIDIA cần driver tương thích; CapCut cần cài riêng nếu xuất dự án CapCut.\n"
         "Các mô hình AI khác dùng bởi Tab 05 có thể cần kiểm tra riêng.\n"
         "Không tự cập nhật EXE từ GitHub. Build lại khi cập nhật mã nguồn.\n",

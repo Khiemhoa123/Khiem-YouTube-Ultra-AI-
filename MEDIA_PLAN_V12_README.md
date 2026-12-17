@@ -1,4 +1,6 @@
-# Khiêm YouTube V12.1.3 – AUTO MEDIA (bản thử tích hợp)
+# Khiêm YouTube V12.2 – AUTO MEDIA
+
+V12.2 đưa chức năng đã thử trên Windows vào mã nguồn chính. Đợt thực tế Debbie Allen: 32/35 video nguồn tải thành công; 3 nguồn bị YouTube từ chối/yêu cầu xác minh. Mặc định 2 luồng, tìm ảnh và tải nhanh đều tắt. Giữ nguyên thuật toán dựng. Video nguồn có thể chọn 60–120 giây (hoặc dài hơn theo JSON), không buộc cắt 7–8 giây. Chưa coi đây là bản EXE phát hành cho tới khi build và thử Windows thành công.
 
 Tab **06 AUTO MEDIA** nằm trong Khiêm YouTube V12 Stable, không cần mở ứng dụng riêng.
 Không đổi thuật toán dựng hay CapCut; chỉ thêm bước chuẩn bị tư liệu và tùy chọn ghim đoạn intro.
@@ -77,12 +79,12 @@ Lưu ý: engine V12 vẫn yêu cầu đủ tư liệu interview khác cho cutawa
 ## Chạy source và đóng gói portable
 
 - Python hiện tại cần Pillow; FFmpeg + FFprobe phải có trong PATH hoặc thư mục tools/ffmpeg (portable đã có công cụ).
-- YouTube: ứng dụng source có thể dùng yt-dlp module đã cài hoặc yt-dlp.exe. Bản portable sử dụng executable yt-dlp.exe ở tools hoặc PATH; build_portable.py đóng gói nếu tìm thấy. Cần đặt file exe đúng nguồn vào tools trước khi build. Không dùng sys.executable -m yt_dlp khi app đang frozen.
+- YouTube: ứng dụng source có thể dùng yt-dlp module đã cài hoặc yt-dlp.exe. Bản portable sử dụng executable yt-dlp.exe ở tools hoặc PATH; build_portable.py V12.2 bắt buộc có cả yt-dlp.exe và deno.exe trong tools hoặc PATH, kiểm tra --version rồi đóng gói cùng EXE. Bộ đóng gói update chỉ thêm hai công cụ này, giữ nguyên FFmpeg và models của máy nhận. Không dùng sys.executable -m yt_dlp khi app đang frozen.
 - Không vượt hạn chế truy cập, DRM, đăng nhập, paywall. Chỉ tải nội dung được phép sử dụng.
-- Tối đa 4 luồng mặc định (2/4/6 tùy chọn), hai tiến trình mã hóa đồng thời. Network timeout và cache; nguồn YouTube vẫn tải nguồn trước khi cắt.
+- Mặc định 2 luồng (1/2/4/6 tùy chọn), hai tiến trình mã hóa đồng thời. Network timeout và cache; nguồn YouTube vẫn tải nguồn trước khi cắt.
 - Nguồn mở được lọc theo metadata giấy phép; vẫn cần xác minh nội dung và quyền sử dụng/ghi công trước khi duyệt.
 
 ## Kiểm thử & giới hạn
 
 Chạy: `python -m unittest discover -s tests -p test_media_plan_v12.py -v`.
-Sáu bài kiểm thử offline/mock xác nhận vị trí thư mục V12 thật, số Voice/TXT, tách kho chờ duyệt, duyệt tay, cắt intro 30s đúng timecode và kiểm tra hash, chặn URL video chưa có timecode. Không tự nhận diện khuôn mặt, không xác minh nội dung cảnh; chất lượng lựa chọn do người lập plan/người duyệt xác nhận. Chưa chạy GUI Windows và chưa build/publish EXE.
+19 bài kiểm thử offline/mock xác nhận vị trí thư mục V12 thật, số Voice/TXT, tách kho chờ duyệt, duyệt tay, cắt intro 30s đúng timecode và kiểm tra hash, chặn URL video chưa có timecode. Không tự nhận diện khuôn mặt, không xác minh nội dung cảnh; chất lượng lựa chọn do người lập plan/người duyệt xác nhận. Chưa chạy GUI Windows và chưa build/publish EXE.

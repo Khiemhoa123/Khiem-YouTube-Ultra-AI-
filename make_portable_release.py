@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "dist_portable" / "KhiemYoutube"
 OUTPUT = ROOT / "portable_release_assets"
-VERSION = os.environ.get("KHIEM_RELEASE_VERSION", "v11.5")
+VERSION = os.environ.get("KHIEM_RELEASE_VERSION", "v12.2")
 PART_SIZE = 1500 * 1024 * 1024  # 1,500 MiB, below GitHub's 2 GiB limit
 EXCLUDE_DIRS = {"models", "tools", "_PORTABLE_BACKUP", "_AUTO_UPDATE_BACKUPS"}
 EXCLUDE_FILES = {"KhiemUpdater.exe", "portable_version.txt", "khiem_settings.json", "project_queue_v11.json"}
@@ -39,6 +39,12 @@ def main():
             if name in EXCLUDE_FILES or path.is_symlink():
                 continue
             files.append((path, path.relative_to(SOURCE).as_posix()))
+    # Existing updater accepts these two exact files under _internal/tools; do not replace FFmpeg or models.
+    for name in ("yt-dlp.exe", "deno.exe"):
+        binary = SOURCE / "_internal" / "tools" / name
+        if not binary.is_file() or binary.is_symlink() or binary.stat().st_size == 0:
+            raise RuntimeError("Thieu cong cu video trong ban build: " + name)
+        files.append((binary, binary.relative_to(SOURCE).as_posix()))
     if not any(name == "KhiemYoutube.exe" for _, name in files):
         raise RuntimeError("Danh sach file thieu KhiemYoutube.exe")
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -57,8 +63,9 @@ def main():
                     say(f"  {index}/{len(files)}: {name[:65]}")
         say("BUOC 3/5: Kiem tra ZIP...")
         with zipfile.ZipFile(zip_tmp) as archive:
-            if "KhiemYoutube.exe" not in archive.namelist():
-                raise RuntimeError("ZIP thieu KhiemYoutube.exe")
+            needed = {"KhiemYoutube.exe", "_internal/tools/yt-dlp.exe", "_internal/tools/deno.exe"}
+            if not needed.issubset(archive.namelist()):
+                raise RuntimeError("ZIP thieu EXE hoac cong cu video")
             bad = archive.testzip()
             if bad:
                 raise RuntimeError("ZIP bi loi: " + bad)

@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from PIL import Image, ImageOps
 
-VERSION = "12.1.3-fast-video-beta"
+VERSION = "12.2"
 NETWORK_TIMEOUT = 12
 IMAGE_LIMIT = 30 * 1024 * 1024
 SEARCH_VIDEO_LIMIT = 80 * 1024 * 1024
