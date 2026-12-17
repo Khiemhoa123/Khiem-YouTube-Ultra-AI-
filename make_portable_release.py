@@ -13,7 +13,7 @@ OUTPUT = ROOT / "portable_release_assets"
 VERSION = os.environ.get("KHIEM_RELEASE_VERSION", "v12.2")
 PART_SIZE = 1500 * 1024 * 1024  # 1,500 MiB, below GitHub's 2 GiB limit
 EXCLUDE_DIRS = {"models", "tools", "_PORTABLE_BACKUP", "_AUTO_UPDATE_BACKUPS"}
-EXCLUDE_FILES = {"KhiemUpdater.exe", "portable_version.txt", "khiem_settings.json", "project_queue_v11.json"}
+EXCLUDE_FILES = {"KhiemUpdater.exe", "portable_version.txt", "khiem_settings.json", "khiem_channels.json", "khiem_recovery.json", "project_queue_v11.json", "hf_token.dpapi"}
 
 def say(message):
     print(message, flush=True)

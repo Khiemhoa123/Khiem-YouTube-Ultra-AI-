@@ -15,7 +15,7 @@ class PortableVideoPackagingTest(unittest.TestCase):
             source = root / "portable"
             output = root / "release"
             for name in ("KhiemYoutube.exe", "KhiemUpdater.exe",
-                         "khiem_settings.json", "_internal/tools/deno.exe",
+                         "khiem_settings.json", "_internal/khiem_channels.json", "_internal/khiem_recovery.json", "_internal/tools/deno.exe",
                          "_internal/tools/yt-dlp.exe", "_internal/tools/ffmpeg/ffmpeg.exe",
                          "_internal/models/clip/config.json", "_internal/runtime.dll"):
                 f = source / name
