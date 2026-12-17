@@ -152,6 +152,84 @@ class MediaTabTest(unittest.TestCase):
         self.assertEqual(picked["selection_mode"],"media_plan_exact")
         with output.open("ab") as f:f.write(b"tampered")
         with self.assertRaises(RuntimeError):choose_intro({"interview_folder":str(self.folders["interview"]),"interview_enabled":True},lambda _:None)
+    def video_fixture(self):
+        source=Path(self.tmp.name)/"video_source.mp4"
+        subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y",
+                        "-f","lavfi","-i","color=c=red:s=320x240:r=25:d=10",
+                        "-f","lavfi","-i","color=c=lime:s=320x240:r=25:d=10",
+                        "-f","lavfi","-i","color=c=blue:s=320x240:r=25:d=16",
+                        "-f","lavfi","-i","sine=frequency=440:duration=36",
+                        "-filter_complex","[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]",
+                        "-map","[v]","-map","3:a","-c:v","libx264","-preset","ultrafast","-c:a","aac",str(source)],check=True)
+        return source
+    def video_probe(self,file):
+        return json.loads(subprocess.check_output(["ffprobe","-v","error","-show_format","-show_streams","-of","json",str(file)]))
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg/FFprobe not available")
+    def test_direct_video_download_cut_and_correct_number(self):
+        source=self.video_fixture()
+        (self.base/"04 - Video/02 - Number 1").mkdir()
+        plan=[{"part":2,"type":"video","title":"exact-green","source":{"kind":"direct","url":"https://example.invalid/video.mp4"},"start":"00:12","end":"00:18"}]
+        with patch.object(Engine,"request",side_effect=lambda url:io.BytesIO(source.read_bytes())) as request:
+            counts,engine=self.run_plan(plan,allow_external=True)
+        self.assertEqual(counts,{"ok":1});self.assertEqual(request.call_count,1)
+        dest=self.base/engine.rows[0]["file"]
+        self.assertEqual(dest.parent.name,"02 - Number 1")
+        self.assertIn(dest,discover(self.base)["videos"])
+        info=self.video_probe(dest);self.assertAlmostEqual(float(info["format"]["duration"]),6,delta=.15)
+        raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(dest),"-frames:v","1","-vf","scale=1:1","-f","rawvideo","-pix_fmt","rgb24","-"])
+        self.assertGreater(raw[1],200);self.assertLess(raw[0],30);self.assertLess(raw[2],30)
+        with patch.object(Engine,"request",side_effect=AssertionError("must not download same file again")):
+            counts,_=self.run_plan(plan,allow_external=True)
+        self.assertEqual(counts,{"existing":1})
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg/FFprobe not available")
+    def test_youtube_simulated_download_one_source_two_cuts(self):
+        source=self.video_fixture()
+        original_tool=Engine.tool;original_run=Engine.run_command;downloads=[]
+        def tool(e,name):return "yt-dlp-test-double" if name=="yt-dlp" else original_tool(e,name)
+        def command(e,args,limit=180):
+            if args[0]=="yt-dlp-test-double":
+                downloads.append(args)
+                target=Path(args[args.index("-o")+1].replace(".%(ext)s",".mp4"))
+                shutil.copyfile(source,target)
+                return ""
+            return original_run(e,args,limit)
+        url="https://www.youtube.com/watch?v=TESTONLY123"
+        plan=[{"part":0,"type":"interview","title":"intro","source":{"kind":"youtube","url":url},"start":2,"end":32},
+              {"part":2,"type":"video","title":"clip","source":{"kind":"youtube","url":url},"start":12,"end":18}]
+        with patch.object(Engine,"tool",tool),patch.object(Engine,"run_command",command):
+            counts,eng=self.run_plan(plan,allow_external=True,workers=4)
+        self.assertEqual(counts,{"ok":2});self.assertEqual(len(downloads),1)
+        opening=pin_intro(self.base,self.folders,eng.rows)
+        info=self.video_probe(opening)
+        self.assertAlmostEqual(float(info["format"]["duration"]),30,delta=.15)
+        self.assertTrue({"audio","video"}.issubset({s["codec_type"] for s in info["streams"]}))
+        self.assertEqual(choose_intro({"interview_folder":str(self.folders["interview"]),"interview_enabled":True,"interview_max_seconds":30},lambda _:None)["selection_mode"],"media_plan_exact")
+        clip=next(x for x in eng.rows if x["type"]=="video")
+        self.assertAlmostEqual(float(self.video_probe(self.base/clip["file"])["format"]["duration"]),6,delta=.15)
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg/FFprobe not available")
+    def test_archive_video_auto_clip_review_and_promote(self):
+        source=self.video_fixture();lic="https://creativecommons.org/licenses/by/4.0/"
+        def reply(url):
+            if "advancedsearch.php" in url:return io.BytesIO(json.dumps({"response":{"docs":[{"identifier":"test-film","licenseurl":lic}]}}).encode())
+            if "/metadata/test-film" in url:return io.BytesIO(json.dumps({"metadata":{"mediatype":"movies","title":"Test film","licenseurl":lic},"files":[{"name":"movie.mp4","size":str(source.stat().st_size),"source":"original"}]}).encode())
+            if "/download/test-film/movie.mp4" in url:return io.BytesIO(source.read_bytes())
+            raise AssertionError(url)
+        plan=[{"part":2,"type":"video","source":{"kind":"media_search","query":"public demo video","count":1}}]
+        with patch.object(Engine,"request",side_effect=reply):
+            counts,eng=self.run_plan(plan,allow_search=True)
+        self.assertEqual(counts,{"review":1})
+        row=eng.rows[0];self.assertEqual((row["start"],row["end"]),(0,8))
+        staged=self.base/row["file"]
+        self.assertAlmostEqual(float(self.video_probe(staged)["format"]["duration"]),8,delta=.15)
+        self.assertFalse(list((self.base/"04 - Video").rglob("*.mp4")))
+        dest,added=approve_file(self.base,self.folders,staged,self.parts)
+        self.assertTrue(added);self.assertIn(dest,discover(self.base)["videos"])
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg/FFprobe not available")
+    def test_video_invalid_timecode_not_exported(self):
+        source=self.video_fixture()
+        counts,_=self.run_plan([{"part":2,"type":"video","source":{"kind":"local","path":str(source)},"start":35,"end":45}])
+        self.assertEqual(counts,{"failed":1})
+        self.assertFalse(list((self.base/"04 - Video").rglob("*.mp4")))
     def test_legacy_layout(self):
         legacy=Path(self.tmp.name)/"legacy";legacy.mkdir();(legacy/"ảnh").mkdir();(legacy/"video").mkdir()
         _,folders,_=project_layout({"project_folder":str(legacy)})
