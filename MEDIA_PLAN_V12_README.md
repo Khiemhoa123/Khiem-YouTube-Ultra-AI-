@@ -1,4 +1,4 @@
-# Khiêm YouTube V12.1.1 – AUTO MEDIA (bản thử tích hợp)
+# Khiêm YouTube V12.1.2 – AUTO MEDIA (bản thử tích hợp)
 
 Tab **06 AUTO MEDIA** nằm trong Khiêm YouTube V12 Stable, không cần mở ứng dụng riêng.
 Không đổi thuật toán dựng hay CapCut; chỉ thêm bước chuẩn bị tư liệu và tùy chọn ghim đoạn intro.
@@ -31,6 +31,14 @@ Tab báo thiếu nếu số ảnh/video không khớp Voice/TXT hiện có. Tư 
 - JSON cần `target_project` trùng tên thư mục dự án (không phân biệt dấu, hoa/thường). Media Plan cũ có `project` là tên dự án hoặc bắt đầu đúng tên dự án vẫn dùng được. Sai tên sẽ bị chặn trước khi ghi file.
 - Lỗi HTTP 429 được ghi riêng; không thử lại ngay hoặc đổi ảnh gốc để vượt giới hạn. Nguồn cùng nhóm Wikimedia tạm dừng trong dự án này theo Retry-After (ít nhất 60 giây); chạy lại vẫn giữ thời gian chờ. Nguồn khác tiếp tục. Ưu tiên thumbnail đúng kích thước do nguồn cung cấp.
 - Tổng kết hiển thị riêng mới, có sẵn, chờ duyệt, lỗi, giới hạn và thiếu. Không xóa ảnh/video đã nhập nhầm từ phiên bản cũ.
+
+## V12.1.2: nhiều nguồn ảnh
+
+- Tìm tự động bằng Openverse, Internet Archive và Wikimedia; xoay vòng nguồn khi cần nhiều ảnh, không tải dồn từ một kho. Archive chỉ nhận metadata có CC BY, CC BY-SA, CC0 hoặc Public Domain Mark, loại NC/ND/không rõ. Tư liệu tìm thử luôn nằm trong kho chờ duyệt; nhãn giấy phép cần kiểm tra trên trang gốc.
+- Chọn một dòng image rồi bấm **Tìm ảnh nhiều nguồn** để mở Google Ảnh, Getty Images, Bing Ảnh, Openverse hoặc Internet Archive theo từ khóa của Number. Mở cả 5 nếu muốn so sánh. Google/Bing/Getty là tìm bằng trình duyệt, không phải tải tự động hoặc gỡ watermark; Getty cần quyền phù hợp. Google Custom Search JSON API đã đóng với khách hàng mới.
+- Tải ảnh có quyền từ trang gốc; điền link trang gốc, ghi chú quyền và chọn ảnh đã tải. Nhập đúng thư mục Number sau xác nhận, lưu nhật ký AUTO_MEDIA_MANUAL_SOURCES.jsonl. Không ghi đè ảnh cũ.
+- JSON nhận source.kind=media_search (tương thích commons_search). Ảnh direct có thể thêm source.fallback_query: nếu tải nguồn chính lỗi và bật tìm thử, thử kho độc lập theo query và lưu ứng viên chờ duyệt; không gửi lại yêu cầu tới host đang cooldown.
+- Video: tìm thử Archive/Wikimedia; clip interview vẫn cần link được chọn và timecode xác minh.
 
 ## Media Plan schema 1
 

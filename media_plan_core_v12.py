@@ -3,20 +3,21 @@ from __future__ import annotations
 import argparse, csv, hashlib, html, json, os, re, shutil, subprocess, sys, tempfile, threading, time, unicodedata
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode, urlparse, quote
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from PIL import Image, ImageOps
 
-VERSION = "12.1.1-media-tab-beta"
+VERSION = "12.1.2-multi-source-beta"
 NETWORK_TIMEOUT = 12
 IMAGE_LIMIT = 30 * 1024 * 1024
 SEARCH_VIDEO_LIMIT = 80 * 1024 * 1024
 AUTO_CLIP_SECONDS = 8
 MAX_BYTES = 1024 * 1024 * 1024
 USER_AGENT = "KhiemYouTubeAutoMedia/12.0 (media sourcing; personal desktop tool)"
+SEARCH_KINDS = ("commons_search","media_search")
 FOLDERS = {"image": "03 - Hinh Anh", "video": "04 - Video", "interview": "05 - Interview"}
 Image.MAX_IMAGE_PIXELS = 60_000_000
 
@@ -82,10 +83,11 @@ def load_plan(path):
         if a.get("type") not in FOLDERS: raise ValueError(f"Mục {i}: type phải là image, video hoặc interview")
         if not re.fullmatch(r"0|[1-9]\d{0,2}", str(a.get("part", ""))): raise ValueError(f"Mục {i}: part phải là số nguyên 0–999")
         src = a.get("source")
-        if not isinstance(src,dict) or src.get("kind") not in ("local", "direct", "youtube", "commons_search"): raise ValueError(f"Mục {i}: source.kind không hợp lệ")
+        if not isinstance(src,dict) or src.get("kind") not in ("local", "direct", "youtube", *SEARCH_KINDS): raise ValueError(f"Mục {i}: source.kind không hợp lệ")
         kind = src["kind"]
-        field = {"local":"path", "direct":"url", "youtube":"url", "commons_search":"query"}[kind]
+        field = {"local":"path", "direct":"url", "youtube":"url", "commons_search":"query","media_search":"query"}[kind]
         if not isinstance(src.get(field),str) or not src[field].strip(): raise ValueError(f"Mục {i}: thiếu source.{field}")
+        if "fallback_query" in src and (kind!="direct" or a["type"]!="image" or not isinstance(src["fallback_query"],str) or not src["fallback_query"].strip()):raise ValueError(f"Mục {i}: fallback_query chỉ dùng cho ảnh direct")
         if kind in ("direct","youtube") and not is_https(src["url"]): raise ValueError(f"Mục {i}: chỉ nhận URL HTTPS")
         if kind == "youtube":
             host = urlparse(src["url"]).hostname
@@ -94,7 +96,7 @@ def load_plan(path):
         if a["type"] != "image" and ("start" in a or "end" in a):
             if not ("start" in a and "end" in a) or seconds(a["end"]) <= seconds(a["start"]): raise ValueError(f"Mục {i}: end phải lớn hơn start")
         if kind == "youtube" and not ("start" in a and "end" in a): raise ValueError(f"Mục {i}: YouTube cần start và end")
-        if kind == "commons_search":
+        if kind in SEARCH_KINDS:
             count = src.get("count",1)
             if not isinstance(count,int) or isinstance(count,bool) or not 1 <= count <= 20: raise ValueError(f"Mục {i}: count từ 1–20")
             if a["type"] == "interview": raise ValueError(f"Mục {i}: interview cần nguồn đã xác định")
@@ -200,7 +202,9 @@ class Engine:
     @staticmethod
     def host_key(url):
         host=(urlparse(url).hostname or "").lower()
-        return "wikimedia.org" if host=="wikimedia.org" or host.endswith(".wikimedia.org") else host
+        for domain in ("wikimedia.org","archive.org"):
+            if host==domain or host.endswith("."+domain):return domain
+        return host
     def cooldown_message(self,host,until):
         return f"{host}: HTTP 429 • Tạm dừng nguồn đến {time.strftime('%H:%M:%S',time.localtime(until))}. Chạy lại sau thời điểm này."
     def set_cooldown(self,host,headers=None):
@@ -228,8 +232,8 @@ class Engine:
             with self.lock:until=self.host_until.get(host,0)
             if until>time.time():raise RateLimited(self.cooldown_message(host,until))
             # Space Wikimedia requests; other hosts can still run concurrently.
-            if host=="wikimedia.org":
-                delay=.75-(time.monotonic()-self.host_last.get(host,0))
+            if host in ("wikimedia.org","archive.org"):
+                delay=(.75 if host=="wikimedia.org" else 1.0)-(time.monotonic()-self.host_last.get(host,0))
                 if delay>0 and self.cancel.wait(delay):raise Cancelled()
             with self.network:
                 self.check()
@@ -339,6 +343,58 @@ class Engine:
             if not is_https(url) or (item.get("filesize") or 0)>IMAGE_LIMIT:continue
             if item.get("width") and item.get("height") and min(item["width"],item["height"])<320:continue
             yield {"kind":"direct","url":url,"title":item.get("title") or "Openverse","license":("CC "+lic.upper()+" "+str(item.get("license_version") or "")).strip() if lic!="pdm" else "Public domain mark","license_url":item.get("license_url") or "","attribution":item.get("attribution") or item.get("creator") or "","page":item.get("foreign_landing_url") or "","commons":True,"limit":IMAGE_LIMIT}
+    @staticmethod
+    def archive_license(value):
+        # Match only exact CC BY / BY-SA / CC0 / PDM terms. Exclude NC, ND, unknown rights.
+        urls=value if isinstance(value,list) else [value]
+        for url in urls:
+            if not isinstance(url,str):continue
+            parsed=urlparse(url.strip())
+            if parsed.scheme not in ("http","https") or parsed.hostname not in ("creativecommons.org","www.creativecommons.org"):continue
+            path=parsed.path.rstrip("/")
+            m=re.fullmatch(r"/licenses/(by|by-sa)/(1\.0|2\.0|2\.5|3\.0|4\.0)(?:/[a-z]{2})?",path,re.I)
+            if m:return "CC "+m[1].upper()+" "+m[2], "https://creativecommons.org"+path+"/"
+            if path=="/publicdomain/zero/1.0":return "CC0 1.0","https://creativecommons.org/publicdomain/zero/1.0/"
+            if path=="/publicdomain/mark/1.0":return "Public domain mark","https://creativecommons.org/publicdomain/mark/1.0/"
+        return None
+    def archive(self,src,typ):
+        # Keep query literal and bound; search metadata rather than arbitrary web pages.
+        words=" ".join(re.findall(r"[^\W_]+",src["query"],re.UNICODE))[:180].strip()
+        if not words:return
+        kind="image" if typ=="image" else "movies"
+        query=f'"{words}" AND mediatype:{kind} AND licenseurl:[* TO *]'
+        params=[("q",query),("output","json"),("rows",min(12,src.get("count",1)*2+4)),("fl[]","identifier"),("fl[]","licenseurl"),("fl[]","title")]
+        data=self.query_json("https://archive.org/advancedsearch.php?"+urlencode(params),"Internet Archive")
+        for item in data.get("response",{}).get("docs",[]):
+            ident=item.get("identifier","")
+            if not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}",ident) or ident in (".",".."):continue
+            if not self.archive_license(item.get("licenseurl")):continue
+            meta=self.query_json("https://archive.org/metadata/"+quote(ident,safe=""),"Internet Archive")
+            info=meta.get("metadata") or {}
+            restricted=str(info.get("access-restricted-item","")).lower() in ("true","1","yes")
+            license_info=self.archive_license(info.get("licenseurl"))
+            if restricted or not license_info or info.get("mediatype")!=kind:continue
+            limit=IMAGE_LIMIT if typ=="image" else SEARCH_VIDEO_LIMIT
+            candidates=[]
+            for f in meta.get("files",[]):
+                name=f.get("name","")
+                if not isinstance(name,str) or name.startswith("/") or any(x in ("..",".","") for x in name.split("/")):continue
+                if f.get("private") in (True,"true","1",1) or f.get("source") not in ("original","derivative"):continue
+                lower=name.lower()
+                if lower.endswith(("_thumb.jpg","_archive.torrent","__ia_thumb.jpg")):continue
+                if not lower.endswith((".jpg",".jpeg",".png",".webp") if typ=="image" else (".mp4",".webm")):continue
+                try:size=int(f.get("size",0))
+                except (TypeError,ValueError):continue
+                if not 0<size<=limit:continue
+                # Prefer original images and reasonably sized video files.
+                rank=(f.get("source")!="original" if typ=="image" else not lower.endswith(".mp4"),size)
+                candidates.append((rank,name))
+            if not candidates:continue
+            # One actual media file per item, never thumbnails/icons as fallback.
+            _,name=min(candidates)
+            creator=info.get("creator","")
+            if isinstance(creator,list):creator="; ".join(str(x) for x in creator)
+            yield {"kind":"direct","url":"https://archive.org/download/"+quote(ident,safe="")+"/"+quote(name,safe="/"),"title":str(info.get("title") or item.get("title") or ident),"license":license_info[0],"license_url":license_info[1],"attribution":str(creator),"page":"https://archive.org/details/"+quote(ident,safe=""),"commons":True,"search_video":typ=="video","limit":limit}
     def get_source(self, src, n=0):
         kind=src["kind"]
         if kind == "local":
@@ -470,55 +526,65 @@ class Engine:
         return status_counts
     def run_group(self,n,a,src,media_pool):
         self.check()
-        wanted=src.get("count",1) if src["kind"]=="commons_search" else 1
+        wanted=src.get("count",1) if src["kind"] in SEARCH_KINDS else 1
         done=0
         try:
-            if src["kind"]=="commons_search":
+            if src["kind"] in SEARCH_KINDS:
                 if not self.allow_search:
                     self.record(a,src,"missing","Chế độ chính xác: cần link/file cụ thể; không tự chọn đại theo từ khóa")
                     self.update(n,"Thiếu",f"0/{wanted} • cần nguồn đã chọn")
                     return
                 # Search candidates stay outside the production pools until manually approved.
-                providers=[("Openverse",lambda:self.openverse(src)),("Wikimedia",lambda:self.commons(src,a["type"]))] if a["type"]=="image" else [("Wikimedia",lambda:self.commons(src,a["type"]))]
+                providers=([("Openverse",lambda:self.openverse(src))] if a["type"]=="image" else [])+[("Internet Archive",lambda:self.archive(src,a["type"])),("Wikimedia",lambda:self.commons(src,a["type"]))]
+                # Rotate among catalogs instead of filling a whole Number from the first one.
+                # Count=1 falls back in order, while larger groups sample different publishers.
+                from collections import deque
+                active=deque((pname,iter(getter())) for pname,getter in providers)
                 seen=set()
-                for pname,getter in providers:
-                    if done>=wanted:break
-                    self.check();self.update(n,"Tìm kiếm",f"{pname} • {done}/{wanted}")
-                    self.log(f"[{n}/{self.group_total}] Tìm kiếm {pname}: {src['query']}")
-                    try:
-                        candidates=iter(getter())
-                        while done<wanted:
-                            self.check()
-                            batch=[]
-                            while len(batch)<min(self.workers,wanted-done):
-                                c=next(candidates,None)
-                                if c is None:break
-                                if c.get("url") in seen:continue
-                                seen.add(c.get("url"));batch.append(c)
-                            if not batch:break
-                            futures={media_pool.submit(self.process,a,c,n):c for c in batch}
-                            for fut in as_completed(futures):
-                                c=futures[fut]
-                                try:
-                                    if fut.result():done+=1
-                                except Cancelled:raise
-                                except RateLimited as e:
-                                    self.record(a,c,"rate_limited",str(e));self.log(f"[{n}] {e}")
-                                except Exception as e:
-                                    self.record(a,c,"failed",str(e));self.log(f"[{n}] Lỗi nguồn: {e}")
-                                self.update(n,"Đang xử lý",f"Đã có {done}/{wanted}")
-                    except Cancelled:raise
-                    except RateLimited as e:
-                        self.log(f"[{n}] {e}");self.record(a,src,"rate_limited",str(e))
-                    except Exception as e:
-                        self.log(f"[{n}] {pname}: {e}")
-                        self.record(a,src,"provider_error",f"{pname}: {e}")
+                while active and done<wanted:
+                    self.check()
+                    batch=[]
+                    attempts=len(active)
+                    while active and attempts and len(batch)<min(self.workers,wanted-done):
+                        attempts-=1
+                        pname,candidates=active.popleft()
+                        self.update(n,"Tìm kiếm",f"{pname} • {done}/{wanted}")
+                        try:
+                            c=next(candidates,None)
+                            while c is not None and c.get("url") in seen:c=next(candidates,None)
+                            if c is None:continue
+                            seen.add(c.get("url"));active.append((pname,candidates))
+                            batch.append(c)
+                        except Cancelled:raise
+                        except RateLimited as e:
+                            self.log(f"[{n}] {e}");self.record(a,src,"rate_limited",str(e))
+                        except Exception as e:
+                            self.log(f"[{n}] {pname}: {e}")
+                            self.record(a,src,"provider_error",f"{pname}: {e}")
+                    futures={media_pool.submit(self.process,a,c,n):c for c in batch}
+                    for fut in as_completed(futures):
+                        c=futures[fut]
+                        try:
+                            if fut.result():done+=1
+                        except Cancelled:raise
+                        except RateLimited as e:
+                            self.record(a,c,"rate_limited",str(e));self.log(f"[{n}] {e}")
+                        except Exception as e:
+                            self.record(a,c,"failed",str(e));self.log(f"[{n}] Lỗi nguồn: {e}")
+                        self.update(n,"Đang xử lý",f"Đã có {done}/{wanted}")
                 if done<wanted:
                     self.record(a,src,"missing",f"Cần {wanted}, có {done}; bổ sung nguồn thủ công")
                     self.update(n,"Thiếu",f"{done}/{wanted} file")
                 else:self.update(n,"Chờ duyệt",f"{done}/{wanted} file gợi ý")
             else:
-                result=media_pool.submit(self.process,a,src,n).result()
+                try:result=media_pool.submit(self.process,a,src,n).result()
+                except Cancelled:raise
+                except Exception as e:
+                    if not (self.allow_search and src.get("fallback_query") and a["type"]=="image" and src["kind"]=="direct"):raise
+                    status="rate_limited" if isinstance(e,RateLimited) else "failed"
+                    self.record(a,src,status,str(e))
+                    self.log(f"[{n}] Nguồn gốc: {e}. Tìm ứng viên độc lập, cần duyệt.")
+                    return self.run_group(n,a,{"kind":"media_search","query":src["fallback_query"],"count":1},media_pool)
                 self.update(n,"Có sẵn" if result=="existing" else "Hoàn tất" if result else "Trùng",f"{int(bool(result))}/1 file")
         except Cancelled:
             self.record(a,src,"cancelled","Đã dừng");self.update(n,"Đã dừng","")
@@ -543,7 +609,7 @@ class Engine:
                 self.record(a,src,"missing","Video trực tuyến cần start/end đã xác minh")
                 self.update(n,"Thiếu","Chưa có timecode")
                 continue
-            if src["kind"]!="commons_search":
+            if src["kind"] not in SEARCH_KINDS:
                 ident=self.identity(a,src)
                 if ident in seen:
                     self.record(a,src,"duplicate","Mục trước trong Media Plan đã có cùng nguồn và timecode")

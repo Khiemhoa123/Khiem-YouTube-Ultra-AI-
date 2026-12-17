@@ -2,7 +2,8 @@
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 import tkinter as tk
-import json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
+import json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, webbrowser
+from urllib.parse import urlencode,quote
 
 STANDARD={"image":"03 - Hinh Anh","video":"04 - Video","interview":"05 - Interview"}
 PIN_FILE="_media_plan_intro.json"
@@ -54,6 +55,51 @@ def target_folder(root,part):
     if final.resolve().parent!=root.resolve():raise ValueError("Thư mục Number không hợp lệ")
     return final
 
+def image_search_links(query):
+    query=" ".join(str(query).split())[:240]
+    if not query:raise ValueError("Nhập từ khóa ảnh.")
+    return {
+        "Google Ảnh":"https://www.google.com/search?"+urlencode({"tbm":"isch","q":query}),
+        "Getty Images":"https://www.gettyimages.com/photos/"+quote(query.replace(" ","-"),safe="")+"?"+urlencode({"phrase":query}),
+        "Bing Ảnh":"https://www.bing.com/images/search?"+urlencode({"q":query}),
+        "Openverse":"https://openverse.org/search/image?"+urlencode({"q":query}),
+        "Internet Archive":"https://archive.org/search?"+urlencode({"query":query}),
+    }
+
+def import_selected_images(base,folders,parts,part,files,source_page,license_note):
+    """User-selected, permitted files only; preserve originals and write source journal."""
+    from PIL import Image,ImageOps
+    from media_plan_core_v12 import digest,safe,is_https
+    base=Path(base).resolve()
+    if not re.fullmatch(r"0|[1-9]\d{0,2}",str(part)):raise ValueError("Number không hợp lệ.")
+    if parts is not None and int(part) not in parts:raise ValueError("Number không có trong Voice/TXT.")
+    if not is_https(source_page) or not str(license_note).strip():raise ValueError("Cần link trang cung cấp ảnh và ghi chú quyền sử dụng.")
+    if not Path(folders["image"]).resolve().is_relative_to(base):raise ValueError("Thư mục ảnh nằm ngoài dự án.")
+    staging=base/"_AUTO_MEDIA_REVIEW"/"image"/str(part)
+    if not staging.resolve().is_relative_to(base):raise ValueError("Thư mục chờ duyệt không hợp lệ")
+    staging.mkdir(parents=True,exist_ok=True)
+    results=[]
+    for filename in files:
+        try:
+            source=Path(filename).resolve()
+            if not source.is_file() or source.stat().st_size>30*1024*1024:raise ValueError("Ảnh không tồn tại hoặc quá 30 MB.")
+            with tempfile.TemporaryDirectory(dir=staging) as td:
+                tmp=Path(td)/"image.jpg"
+                with Image.open(source) as im:
+                    im=ImageOps.exif_transpose(im)
+                    if min(im.size)<320:raise ValueError("Ảnh nhỏ hơn 320 px cạnh ngắn.")
+                    im.thumbnail((2560,2560),Image.Resampling.LANCZOS)
+                    im.convert("RGB").save(tmp,quality=92)
+                out=staging/("manual_"+safe(source.stem)+"_"+digest(tmp)[:12]+".jpg")
+                if not out.exists():os.replace(tmp,out)
+            # Keep metadata before explicit promotion, even if a later step fails.
+            with (base/"AUTO_MEDIA_MANUAL_SOURCES.jsonl").open("a",encoding="utf-8") as journal:
+                journal.write(json.dumps({"part":str(part),"file":str(out.relative_to(base)),"source_page":source_page,"license_note":license_note,"imported_at":time.strftime("%Y-%m-%d %H:%M:%S")},ensure_ascii=False)+"\n")
+            dest,added=approve_file(base,folders,out,parts)
+            results.append((str(dest),added,""))
+        except Exception as e:results.append((str(filename),False,str(e)))
+    return results
+
 def approve_file(base,folders,file,parts=None):
     """Only explicitly chosen staged media enters production. Leave originals and report intact."""
     review=(base/"_AUTO_MEDIA_REVIEW").resolve()
@@ -104,7 +150,7 @@ def pin_intro(base,folders,rows,max_seconds=30):
 class MediaPlanTab:
     def __init__(self,app):
         self.app=app;self.root=app.root;self.queue=queue.Queue();self.cancel=threading.Event()
-        self.running=False;self.total=0;self.done=set();self.started=0.;self.saved_buttons=[]
+        self.running=False;self.total=0;self.done=set();self.started=0.;self.saved_buttons=[];self.filled_plan_key=None
         frame=ttk.Frame(app.tabs,padding=10);self.frame=frame
         app.tabs.add(frame,text="06  AUTO MEDIA")
         self.plan=tk.StringVar(master=frame,value="")
@@ -121,7 +167,7 @@ class MediaPlanTab:
         ttk.Entry(row,textvariable=self.plan).pack(side="left",fill="x",expand=True,padx=(0,6))
         ttk.Button(row,text="Chọn file",command=self.browse).pack(side="right")
         options=ttk.Frame(frame);options.pack(fill="x",pady=(0,3))
-        ttk.Checkbutton(options,text="Cho phép tìm thử (lưu vào kho chờ duyệt, không dùng trực tiếp)",variable=self.search).pack(side="left")
+        ttk.Checkbutton(options,text="Tìm nhiều nguồn (Openverse, Archive, Wiki) • chờ duyệt",variable=self.search).pack(side="left")
         ttk.Combobox(options,textvariable=self.workers,values=("2","4","6"),state="readonly",width=4).pack(side="right")
         ttk.Label(options,text="Luồng:").pack(side="right",padx=5)
         options2=ttk.Frame(frame);options2.pack(fill="x",pady=(0,5))
@@ -133,6 +179,7 @@ class MediaPlanTab:
         self.check_btn=ttk.Button(controls,text="Kiểm tra JSON",command=self.preview);self.check_btn.pack(side="left")
         self.approve_btn=ttk.Button(controls,text="Duyệt file tìm thử",command=self.approve);self.approve_btn.pack(side="left",padx=5)
         self.open_btn=ttk.Button(controls,text="Mở dự án",command=self.open_project);self.open_btn.pack(side="left")
+        self.sources_btn=ttk.Button(controls,text="Tìm ảnh nhiều nguồn",command=self.source_dialog);self.sources_btn.pack(side="left",padx=5)
         self.unpin_btn=ttk.Button(controls,text="Bỏ ghim intro",command=self.unpin);self.unpin_btn.pack(side="right")
         self.progress=ttk.Progressbar(frame,mode="determinate",maximum=1);self.progress.pack(fill="x")
         ttk.Label(frame,textvariable=self.status).pack(anchor="w",pady=(4,5))
@@ -165,10 +212,12 @@ class MediaPlanTab:
         if v:self.plan.set(v);self.preview()
     def context(self):return project_layout(self.app.get_config())
     def fill(self,plan,folders):
+        from media_plan_core_v12 import key
+        self.filled_plan_key=key(plan)
         self.tree.delete(*self.tree.get_children());self.done=set();self.total=len(plan["assets"])
         self.progress.configure(maximum=max(1,self.total),value=0)
         for i,a in enumerate(plan["assets"],1):
-            query=a["source"]["kind"]=="commons_search"
+            query=a["source"]["kind"] in ("commons_search","media_search")
             dest="_AUTO_MEDIA_REVIEW/"+a["type"]+"/"+str(a["part"]) if query else str(folders[a["type"]].name)+"/"+str(a["part"])
             self.tree.insert("","end",iid=str(i),values=(i,a["part"],a["type"],a["source"].get("count",1),dest,"Chờ",a.get("title","")))
     def preview(self):
@@ -203,7 +252,7 @@ class MediaPlanTab:
         for button in list(self.app.buttons)+[self.app.check_stop_button,self.app.check_retry_button]:
             if button is not None:
                 self.saved_buttons.append((button,button.cget("state")));button.configure(state="disabled")
-        for b in (self.start_btn,self.check_btn,self.approve_btn,self.unpin_btn):b.configure(state="disabled")
+        for b in (self.start_btn,self.check_btn,self.approve_btn,self.unpin_btn,self.sources_btn):b.configure(state="disabled")
         self.stop_btn.configure(state="normal")
         def worker():
             try:
@@ -235,7 +284,7 @@ class MediaPlanTab:
                 else:
                     self.running=False;self.app.busy=False
                     for button,button_state in self.saved_buttons:button.configure(state=button_state)
-                    for b in (self.start_btn,self.check_btn,self.approve_btn,self.unpin_btn):b.configure(state="normal")
+                    for b in (self.start_btn,self.check_btn,self.approve_btn,self.unpin_btn,self.sources_btn):b.configure(state="normal")
                     self.stop_btn.configure(state="disabled")
                     elapsed=time.monotonic()-self.started
                     if action=="error":self.status.set("Lỗi: "+str(value));self.append(value)
@@ -248,6 +297,66 @@ class MediaPlanTab:
         except queue.Empty:pass
         if self.running:self.status.set(f"{'Đang dừng' if self.cancel.is_set() else 'Đang xử lý'} • {len(self.done)}/{self.total} nhóm • {time.monotonic()-self.started:.1f}s")
         self.root.after(100,self.poll)
+    def source_dialog(self):
+        if self.running or self.app.busy or self.app.queue_running:return
+        try:
+            from media_plan_core_v12 import load_plan,check_project,key
+            base,folders,parts=self.context();plan=load_plan(Path(self.plan.get()))
+            check_project(plan,base)
+            if self.filled_plan_key!=key(plan):raise ValueError("JSON đã đổi. Bấm Kiểm tra JSON, rồi chọn dòng ảnh.")
+            selected=self.tree.selection()
+            if len(selected)!=1:raise ValueError("Chọn một dòng ảnh trong bảng Number trước.")
+            a=plan["assets"][int(selected[0])-1]
+            if a["type"]!="image":raise ValueError("Chọn dòng loại image.")
+            part=int(a["part"])
+            if parts is not None and part not in parts:raise ValueError("Number không có trong Voice/TXT.")
+            src=a["source"]
+            query=src.get("query") or src.get("fallback_query") or a.get("title") or base.name
+        except Exception as e:messagebox.showerror("Tìm ảnh",str(e));return
+        dlg=tk.Toplevel(self.root);dlg.title("TÌM ẢNH NHIỀU NGUỒN");dlg.transient(self.root)
+        dlg.resizable(True,False);dlg.grab_set()
+        body=ttk.Frame(dlg,padding=14);body.pack(fill="both",expand=True)
+        q=tk.StringVar(master=dlg,value=str(query).replace("_"," "))
+        page=tk.StringVar(master=dlg,value="")
+        rights=tk.StringVar(master=dlg,value="")
+        ttk.Label(body,text=f"{base.name} • Number {part}").pack(anchor="w",pady=(0,6))
+        ttk.Label(body,text="Từ khóa (có thể chỉnh):").pack(anchor="w")
+        ttk.Entry(body,textvariable=q,width=70).pack(fill="x",pady=(2,8))
+        btns=ttk.Frame(body);btns.pack(fill="x",pady=4)
+        def open_source(name):
+            try:
+                links=image_search_links(q.get())
+                if name=="all":
+                    for url in links.values():webbrowser.open_new_tab(url)
+                elif not webbrowser.open_new_tab(links[name]):raise RuntimeError("Không mở được trình duyệt.")
+            except Exception as exc:messagebox.showerror("Tìm ảnh",str(exc),parent=dlg)
+        for name in ("Google Ảnh","Getty Images","Bing Ảnh","Openverse","Internet Archive"):
+            ttk.Button(btns,text=name,command=lambda n=name:open_source(n)).pack(side="left",padx=2)
+        ttk.Button(body,text="Mở cả 5 nguồn tìm ảnh",command=lambda:open_source("all")).pack(anchor="w",pady=4)
+        ttk.Label(body,text="Chọn ảnh đúng người, tải từ trang gốc hoặc tài khoản có quyền. Nhập ảnh đã tải xuống đúng Number.",wraplength=620).pack(anchor="w",pady=6)
+        ttk.Label(body,text="Link trang gốc của ảnh:").pack(anchor="w")
+        ttk.Entry(body,textvariable=page,width=70).pack(fill="x",pady=(2,6))
+        ttk.Label(body,text="Quyền sử dụng / số giấy phép (nếu có):").pack(anchor="w")
+        ttk.Entry(body,textvariable=rights,width=70).pack(fill="x",pady=(2,8))
+        def import_files():
+            try:
+                if self.running or self.app.busy or self.app.queue_running:raise ValueError("Đang xử lý dự án.")
+                current,_,_=self.context()
+                if current!=base:raise ValueError("Dự án đã thay đổi; mở lại cửa sổ tìm ảnh.")
+                from media_plan_core_v12 import is_https
+                if not is_https(page.get().strip()) or not rights.get().strip():raise ValueError("Điền link trang gốc HTTPS và ghi chú quyền sử dụng.")
+                files=filedialog.askopenfilenames(parent=dlg,title="Chọn ảnh đã tải cùng nguồn",initialdir=str(Path.home()/"Downloads"),filetypes=[("Ảnh","*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff"),("Tất cả","*.*")])
+                if not files:return
+                if not messagebox.askyesno("Xác nhận",f"Đã xem đúng nội dung và có quyền sử dụng {len(files)} ảnh cho Number {part}? Ảnh Getty xem trước không được sử dụng.",parent=dlg):return
+                results=import_selected_images(base,folders,parts,part,files,page.get().strip(),rights.get().strip())
+                added=sum(added for _,added,err in results)
+                errors=sum(bool(err) for _,_,err in results)
+                for dest,_,err in results:self.append(("Lỗi nhập: "+err+" • " if err else "Nhập ảnh: ")+dest)
+                messagebox.showinfo("Nhập ảnh",f"{added} ảnh mới • {errors} lỗi • Lưu vào Number {part}.",parent=dlg)
+                if added and self.tree.exists(selected[0]):
+                    vals=list(self.tree.item(selected[0],"values"));vals[5:]=["Đã nhập tay",f"{added} ảnh mới"];self.tree.item(selected[0],values=vals,tags=("done",))
+            except Exception as e:messagebox.showerror("Nhập ảnh",str(e),parent=dlg)
+        ttk.Button(body,text=f"NHẬP ẢNH ĐÃ CHỌN VÀO NUMBER {part}",command=import_files).pack(anchor="w",pady=(4,2))
     def open_project(self):
         try:
             base,_,_=self.context()
