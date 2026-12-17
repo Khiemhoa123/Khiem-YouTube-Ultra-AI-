@@ -1,0 +1,485 @@
+"""Media Plan nhập tư liệu cho Khiêm YouTube V12, không thay đổi bộ dựng."""
+from __future__ import annotations
+import argparse, csv, hashlib, html, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+from urllib.parse import urlencode, urlparse
+from urllib.request import Request, urlopen
+from urllib.error import URLError, HTTPError
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+from PIL import Image, ImageOps
+
+VERSION = "12.1-media-tab-beta"
+NETWORK_TIMEOUT = 12
+IMAGE_LIMIT = 30 * 1024 * 1024
+SEARCH_VIDEO_LIMIT = 80 * 1024 * 1024
+AUTO_CLIP_SECONDS = 8
+MAX_BYTES = 1024 * 1024 * 1024
+USER_AGENT = "KhiemYouTubeAutoMedia/12.0 (media sourcing; personal desktop tool)"
+FOLDERS = {"image": "03 - Hinh Anh", "video": "04 - Video", "interview": "05 - Interview"}
+Image.MAX_IMAGE_PIXELS = 60_000_000
+
+class Cancelled(Exception): pass
+
+def safe(s):
+    return re.sub(r"[^a-zA-Z0-9_-]+", "_", str(s)).strip("_")[:70] or "media"
+
+def seconds(value):
+    if isinstance(value, bool): raise ValueError("Timecode không hợp lệ")
+    if isinstance(value, (int, float)): n = float(value)
+    elif isinstance(value, str):
+        bits = value.strip().split(":")
+        if not 1 <= len(bits) <= 3 or any(not re.fullmatch(r"\d+(?:\.\d+)?", b) for b in bits): raise ValueError(f"Timecode không hợp lệ: {value}")
+        if len(bits) > 1 and any(float(x) >= 60 for x in bits[1:]): raise ValueError(f"Timecode không hợp lệ: {value}")
+        n = 0.0
+        for v in bits: n = n * 60 + float(v)
+    else: raise ValueError("Timecode không hợp lệ")
+    if not 0 <= n <= 86400: raise ValueError("Timecode ngoài khoảng 0–24 giờ")
+    return n
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""): h.update(block)
+    return h.hexdigest()
+
+def key(value): return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:18]
+def strip_html(s): return html.unescape(re.sub(r"<[^>]+>", "", str(s or ""))).strip()
+def is_https(s):
+    p = urlparse(str(s))
+    return p.scheme == "https" and bool(p.hostname) and not p.username and not p.password
+
+def load_plan(path):
+    plan = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(plan, dict) or plan.get("schema_version") != 1: raise ValueError("Thiếu schema_version: 1")
+    assets = plan.get("assets")
+    if not isinstance(assets, list) or not assets: raise ValueError("assets phải là danh sách có ít nhất một mục")
+    if len(assets) > 500: raise ValueError("Tối đa 500 mục mỗi lần chạy")
+    for i,a in enumerate(assets,1):
+        if not isinstance(a,dict): raise ValueError(f"Mục {i}: cần object")
+        if a.get("type") not in FOLDERS: raise ValueError(f"Mục {i}: type phải là image, video hoặc interview")
+        if not re.fullmatch(r"0|[1-9]\d{0,2}", str(a.get("part", ""))): raise ValueError(f"Mục {i}: part phải là số nguyên 0–999")
+        src = a.get("source")
+        if not isinstance(src,dict) or src.get("kind") not in ("local", "direct", "youtube", "commons_search"): raise ValueError(f"Mục {i}: source.kind không hợp lệ")
+        kind = src["kind"]
+        field = {"local":"path", "direct":"url", "youtube":"url", "commons_search":"query"}[kind]
+        if not isinstance(src.get(field),str) or not src[field].strip(): raise ValueError(f"Mục {i}: thiếu source.{field}")
+        if kind in ("direct","youtube") and not is_https(src["url"]): raise ValueError(f"Mục {i}: chỉ nhận URL HTTPS")
+        if kind == "youtube":
+            host = urlparse(src["url"]).hostname
+            if host not in ("youtube.com","www.youtube.com","m.youtube.com","youtu.be"): raise ValueError(f"Mục {i}: link YouTube không hợp lệ")
+            if a["type"] == "image": raise ValueError(f"Mục {i}: không lấy ảnh từ link YouTube")
+        if a["type"] != "image" and ("start" in a or "end" in a):
+            if not ("start" in a and "end" in a) or seconds(a["end"]) <= seconds(a["start"]): raise ValueError(f"Mục {i}: end phải lớn hơn start")
+        if kind == "youtube" and not ("start" in a and "end" in a): raise ValueError(f"Mục {i}: YouTube cần start và end")
+        if kind == "commons_search":
+            count = src.get("count",1)
+            if not isinstance(count,int) or isinstance(count,bool) or not 1 <= count <= 20: raise ValueError(f"Mục {i}: count từ 1–20")
+            if a["type"] == "interview": raise ValueError(f"Mục {i}: interview cần nguồn đã xác định")
+    return plan
+
+class Engine:
+    def __init__(self, plan_path, output, allow_external=False, log=print, cancel=None, workers=4, event=None, folders=None, allow_search=False, valid_parts=None):
+        self.plan_path = Path(plan_path).resolve()
+        self.output = Path(output).resolve()
+        self.allow_external = allow_external
+        self.allow_search = allow_search
+        self.valid_parts = None if valid_parts is None else set(valid_parts)
+        self.folders = {k:Path(v).resolve() for k,v in (folders or {k:self.output/name for k,name in FOLDERS.items()}).items()}
+        self.review_root = self.output / "_AUTO_MEDIA_REVIEW"
+        self.log = log
+        self.cancel = cancel or threading.Event()
+        self.cache = self.output / ".auto_media_cache"
+        self.rows = []
+        self.identities = {}
+        self.hashes = set()
+        self.image_hashes = []
+        self.review_hashes=set()
+        self.review_image_hashes=[]
+        self.workers = max(1,min(6,int(workers)))
+        self.event = event or (lambda *args:None)
+        self.lock = threading.RLock()
+        self.source_locks = {}
+        self.ident_locks = {}
+        self.network = threading.BoundedSemaphore(self.workers)
+        self.encoders = threading.BoundedSemaphore(2)
+        self.provider_cooldown = {}
+        self.group_done = 0
+        self.group_counts = {}
+        self.group_total = 0
+    def keyed_lock(self,mapping,name):
+        with self.lock:
+            return mapping.setdefault(name,threading.Lock())
+    def update(self,n,state,detail=""):
+        self.event(n,state,detail)
+    def relative(self,path):
+        path=Path(path).resolve()
+        return str(path.relative_to(self.output)) if path.is_relative_to(self.output) else str(path)
+    def export_folder(self,kind,part,review=False):
+        with self.lock:
+            root=(self.review_root/kind) if review else self.folders[kind]
+            root.mkdir(parents=True,exist_ok=True)
+            candidates=[]
+            for x in root.iterdir():
+                m=re.match(r"^(\d+)",x.name)
+                if x.is_dir() and m and int(m[1])==int(part):candidates.append(x)
+            if len(candidates)>1:raise ValueError(f"Trùng thư mục số {part} trong {root}")
+            target=candidates[0] if candidates else root/str(part)
+            target.mkdir(exist_ok=True)
+            if target.resolve().parent != root.resolve():raise ValueError("Thư mục Number phải nằm trực tiếp trong thư mục tư liệu")
+            return target
+    def identity(self,a,src):
+        source_identity=src.get("url") or str((self.plan_path.parent / src.get("path","")).resolve())
+        end=seconds(a["end"]) if "end" in a else ("auto_8s" if src.get("search_video") else None)
+        return key([a["type"],"review" if src.get("commons") else "selected",source_identity,seconds(a["start"]) if "start" in a else None,end])
+
+    def check(self):
+        if self.cancel.is_set(): raise Cancelled()
+    def run_command(self, args, limit=180):
+        self.check()
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        started=time.monotonic()
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw) as p:
+            try:
+                while True:
+                    self.check()
+                    if time.monotonic()-started>limit: raise TimeoutError(f"Xử lý quá {limit}s, đã bỏ qua để tiếp tục")
+                    try: out, err = p.communicate(timeout=0.5); break
+                    except subprocess.TimeoutExpired: pass
+            except (Cancelled,TimeoutError):
+                p.terminate()
+                try: p.communicate(timeout=3)
+                except subprocess.TimeoutExpired: p.kill(); p.communicate()
+                raise
+        if p.returncode: raise RuntimeError((err or out).decode(errors="replace").strip()[-1400:] or f"Lỗi {p.returncode}")
+        return out.decode(errors="replace")
+    def tool(self, name):
+        binary=name+(".exe" if os.name=="nt" else "")
+        roots=(Path(__file__).resolve().parent,Path(sys.executable).resolve().parent,Path(getattr(sys,"_MEIPASS",Path(__file__).parent)))
+        options=[base / rel / binary for base in roots for rel in ("tools/ffmpeg","tools","bin",".")]
+        found=next((str(p) for p in options if p.is_file()),None) or shutil.which(name)
+        if not found: raise RuntimeError(f"Chưa có {name}. Xem README để cài đặt.")
+        return found
+    def request(self, url):
+        if not is_https(url): raise ValueError("Chỉ hỗ trợ HTTPS")
+        r = urlopen(Request(url, headers={"User-Agent":USER_AGENT}), timeout=NETWORK_TIMEOUT)
+        if not is_https(r.geturl()): r.close(); raise ValueError("URL chuyển hướng không an toàn")
+        return r
+    def download(self,url,limit=MAX_BYTES,n=0):
+        dest=self.cache/(key(url)+".bin")
+        lock=self.keyed_lock(self.source_locks,str(dest))
+        with lock:
+            self.check()
+            if dest.exists() and dest.stat().st_size:
+                if dest.stat().st_size>limit: raise ValueError("Nguồn cache vượt giới hạn dung lượng")
+                self.update(n,"Tải","Có sẵn trong cache");return dest
+            temp=dest.with_suffix(".part")
+            try:
+                with self.network:
+                    self.check()
+                    self.update(n,"Tải","Đang kết nối nguồn")
+                    started=time.monotonic(); last=0
+                    with self.request(url) as r,temp.open("wb") as f:
+                        length=int(getattr(r,"headers",{}).get("Content-Length","0") or 0)
+                        if length>limit: raise ValueError(f"Nguồn quá lớn ({length/1048576:.1f} MB)")
+                        total=0
+                        reader=getattr(r,"read1",r.read)
+                        while True:
+                            self.check()
+                            if time.monotonic()-started>120: raise TimeoutError("Tải quá 120s, bỏ qua nguồn")
+                            block=reader(256*1024)
+                            if not block:break
+                            total+=len(block)
+                            if total>limit: raise ValueError(f"Nguồn vượt giới hạn {limit//1048576} MB")
+                            f.write(block)
+                            now=time.monotonic()
+                            if now-last>=1.0:
+                                last=now
+                                label=f"{total/1048576:.1f} MB"+(f" / {length/1048576:.1f} MB ({min(100,100*total/length):.0f}%)" if length else "")
+                                self.update(n,"Tải",label)
+                        if total==0: raise ValueError("Nguồn rỗng")
+                        if length and total!=length: raise ValueError("Tệp tải thiếu dữ liệu")
+                    os.replace(temp,dest)
+                    return dest
+            finally:temp.unlink(missing_ok=True)
+    def query_json(self,url,provider):
+        cached=self.cache/("search_"+key(url)+".json")
+        with self.keyed_lock(self.source_locks,str(cached)):
+            self.check()
+            if cached.exists() and time.time()-cached.stat().st_mtime<6*3600:
+                try:return json.loads(cached.read_text(encoding="utf-8"))
+                except Exception:pass
+            with self.lock:
+                if time.monotonic()<self.provider_cooldown.get(provider,0): raise RuntimeError(f"{provider} đang bận, tạm ngừng truy vấn")
+            try:
+                with self.network:
+                    self.check()
+                    with self.request(url) as r:
+                        buf=bytearray();start=time.monotonic();reader=getattr(r,"read1",r.read)
+                        while True:
+                            self.check()
+                            if time.monotonic()-start>15:raise TimeoutError(f"{provider} phản hồi quá lâu")
+                            chunk=reader(65536)
+                            if not chunk:break
+                            buf.extend(chunk)
+                            if len(buf)>4*1024*1024:raise ValueError("Phản hồi tìm kiếm quá lớn")
+                    data=json.loads(buf)
+                if "error" in data:
+                    err=data["error"]
+                    if isinstance(err,dict) and ("busy" in err.get("code","") or "ratelimit" in err.get("code","")):
+                        with self.lock:self.provider_cooldown[provider]=time.monotonic()+60
+                    raise RuntimeError(str(err.get("info",err) if isinstance(err,dict) else err))
+                cached.write_text(json.dumps(data,ensure_ascii=False),encoding="utf-8")
+                return data
+            except HTTPError as e:
+                if e.code in (429,503):
+                    with self.lock:self.provider_cooldown[provider]=time.monotonic()+60
+                raise RuntimeError(f"{provider}: HTTP {e.code}") from e
+    def commons(self, src, typ):
+        query=src["query"]+(" filetype:bitmap" if typ=="image" else " filetype:video")
+        params=dict(action="query",format="json",generator="search",gsrsearch=query,gsrnamespace=6,gsrlimit=min(30,src.get("count",1)*2+4),prop="imageinfo",iiprop="url|mime|size|extmetadata",iiextmetadatafilter="LicenseShortName|LicenseUrl|Artist")
+        if typ=="image":params["iiurlwidth"]=1280
+        data=self.query_json("https://commons.wikimedia.org/w/api.php?"+urlencode(params),"Wikimedia")
+        pages=sorted(data.get("query",{}).get("pages",{}).values(),key=lambda p:p.get("index",9999))
+        for p in pages:
+            ii=(p.get("imageinfo") or [{}])[0];meta=ii.get("extmetadata",{})
+            def m(k):return strip_html(meta.get(k,{}).get("value",""))
+            license_name=m("LicenseShortName");license_url=m("LicenseUrl")
+            if not license_name.lower().startswith(("cc by ","cc by-sa ","cc0","public domain")):continue
+            mime=ii.get("mime","")
+            if typ=="image" and not mime.startswith("image/"):continue
+            if typ!="image" and not mime.startswith("video/"):continue
+            if typ!="image" and (ii.get("size") or 0)>SEARCH_VIDEO_LIMIT:continue
+            url=(ii.get("thumburl") or ii.get("url")) if typ=="image" else ii.get("url")
+            if not is_https(url):continue
+            alternative=ii.get("url","") if typ=="image" and (ii.get("size") or 0)<=IMAGE_LIMIT else ""
+            yield {"kind":"direct","url":url,"alternative":alternative,"title":p.get("title",""),"license":license_name,"license_url":license_url,"attribution":m("Artist"),"page":ii.get("descriptionurl",""),"commons":True,"search_video":typ=="video","limit":IMAGE_LIMIT if typ=="image" else SEARCH_VIDEO_LIMIT}
+    def openverse(self,src):
+        params=dict(q=src["query"][:200],license="by,by-sa,cc0,pdm",page_size=min(20,src.get("count",1)*2+4))
+        data=self.query_json("https://api.openverse.org/v1/images/?"+urlencode(params),"Openverse")
+        for item in data.get("results",[]):
+            lic=item.get("license","").lower()
+            if lic not in ("by","by-sa","cc0","pdm") or item.get("mature"):continue
+            url=item.get("url","")
+            if not is_https(url) or (item.get("filesize") or 0)>IMAGE_LIMIT:continue
+            if item.get("width") and item.get("height") and min(item["width"],item["height"])<320:continue
+            yield {"kind":"direct","url":url,"title":item.get("title") or "Openverse","license":("CC "+lic.upper()+" "+str(item.get("license_version") or "")).strip() if lic!="pdm" else "Public domain mark","license_url":item.get("license_url") or "","attribution":item.get("attribution") or item.get("creator") or "","page":item.get("foreign_landing_url") or "","commons":True,"limit":IMAGE_LIMIT}
+    def get_source(self, src, n=0):
+        kind=src["kind"]
+        if kind == "local":
+            p=Path(src["path"]).expanduser()
+            if not p.is_absolute(): p=self.plan_path.parent/p
+            if not p.is_file(): raise FileNotFoundError(p)
+            return p
+        if not src.get("commons") and not self.allow_external:
+            raise PermissionError("Chưa xác nhận quyền sử dụng nguồn trực tuyến trong giao diện.")
+        if kind == "direct":
+            try:return self.download(src["url"],src.get("limit",MAX_BYTES),n)
+            except Cancelled:raise
+            except Exception:
+                alt=src.get("alternative")
+                if not alt or alt==src["url"] or not is_https(alt):raise
+                self.update(n,"Tải","Thumbnail lỗi; thử ảnh gốc")
+                return self.download(alt,src.get("limit",MAX_BYTES),n)
+        if kind == "youtube": 
+            import importlib.util
+            try:
+                downloader=[self.tool("yt-dlp")]
+            except RuntimeError:
+                if getattr(sys,"frozen",False):
+                    raise RuntimeError("Portable cần yt-dlp.exe trong thư mục tools của KhiemYoutube.exe (hoặc PATH). Không thể chạy Python -m từ EXE.")
+                if not importlib.util.find_spec("yt_dlp"):
+                    raise RuntimeError("Thiếu yt-dlp; cài vào Python hiện tại hoặc đặt yt-dlp.exe trong tools.")
+                downloader=[sys.executable,"-m","yt_dlp"]
+            prefix=self.cache/("yt_"+key(src["url"]))
+            final=prefix.with_suffix(".mp4")
+            with self.keyed_lock(self.source_locks,str(prefix)):
+                self.check()
+                if final.exists() and final.stat().st_size:return final
+                self.update(n,"Tải","YouTube • tải video nguồn được cấp quyền")
+                with self.network:
+                    self.run_command(downloader+["--no-playlist","--no-progress","--no-warnings","--socket-timeout","12","--retries","1","--fragment-retries","1","--concurrent-fragments","3","--max-filesize","1G","--ffmpeg-location",str(Path(self.tool("ffmpeg")).parent),"-f","bv*[height<=1080]+ba/b[height<=1080]","--merge-output-format","mp4","--remux-video","mp4","-o",str(prefix)+".%(ext)s","--",src["url"]],limit=150)
+                if not final.exists():raise RuntimeError("Không lấy được MP4 từ nguồn YouTube.")
+                return final
+        raise ValueError("Nguồn không hợp lệ")
+    @staticmethod
+    def dhash(path):
+        with Image.open(path) as im:
+            small=im.convert("L").resize((9,8),Image.Resampling.LANCZOS)
+            pixels=list(small.get_flattened_data() if hasattr(small,"get_flattened_data") else small.getdata())
+        return sum((pixels[y*9+x]>pixels[y*9+x+1])<< (y*8+x) for y in range(8) for x in range(8))
+    def record(self,a,src,status,detail="",output=""):
+        with self.lock:self.rows.append(dict(part=str(a["part"]),type=a["type"],status=status,title=src.get("title",a.get("title","")),source=src.get("page") or src.get("url") or src.get("path") or src.get("query",""),start=a.get("start",""),end=a.get("end",""),file=output,license=src.get("license",a.get("license","")),license_url=src.get("license_url",""),attribution=src.get("attribution",""),detail=detail))
+    def process(self,a,src,n):
+        ident=self.identity(a,src)
+        with self.keyed_lock(self.ident_locks,ident):
+            return self.process_locked(dict(a),src,n,ident)
+    def process_locked(self,a,src,n,ident):
+        self.check()
+        if ident in self.identities:
+            self.record(a,src,"duplicate","Nguồn và timecode đã dùng",self.identities[ident]);return False
+        kind=a["type"]
+        auto_clip=kind=="video" and src.get("search_video") and "end" not in a
+        review=bool(src.get("commons"))
+        hashes=self.review_hashes if review else self.hashes
+        image_hashes=self.review_image_hashes if review else self.image_hashes
+        folder=self.export_folder(kind,a["part"],review=review)
+        ext=".jpg" if kind=="image" else ".mp4"
+        final=folder/(f"{n:03d}_{safe(a.get('title',src.get('title',kind)))}_{ident[:8]}"+ext)
+        if final.is_file() and final.stat().st_size:
+            try:
+                if kind=="image":
+                    with Image.open(final) as im:im.verify()
+                    dh=self.dhash(final)
+                else:
+                    result=float(self.run_command([self.tool("ffprobe"),"-v","error","-show_entries","format=duration","-of","csv=p=0",str(final)],limit=15).strip())
+                    if auto_clip:a.update(start=0,end=min(result,AUTO_CLIP_SECONDS))
+            except Exception:raise RuntimeError(f"File cũ không hợp lệ; chuyển ra ngoài rồi thử lại: {final.name}")
+            with self.lock:
+                self.identities[ident]=self.relative(final);hashes.add(digest(final))
+                if kind=="image":image_hashes.append(dh)
+                self.record(a,src,"review_existing" if review else "existing","Đã xử lý từ lần trước",self.identities[ident])
+            self.update(n,"Có sẵn",final.name)
+            return True
+        media=self.get_source(src,n)
+        self.update(n,"Xử lý",src.get("title",a.get("title","")))
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            staged=Path(tmp)/("media"+ext)
+            if kind=="image":
+                with Image.open(media) as im:
+                    im=ImageOps.exif_transpose(im)
+                    if min(im.size)<320:raise ValueError("Ảnh quá nhỏ (<320 px cạnh ngắn)")
+                    im.thumbnail((2560,2560),Image.Resampling.LANCZOS)
+                    im.convert("RGB").save(staged,quality=92)
+                dh=self.dhash(staged)
+            else:
+                with self.encoders:
+                    self.check()
+                    ffprobe=self.tool("ffprobe")
+                    raw=self.run_command([ffprobe,"-v","error","-show_format","-show_streams","-of","json",str(media)],limit=15)
+                    info=json.loads(raw)
+                    if not any(s.get("codec_type")=="video" for s in info.get("streams",[])):raise ValueError("Không có video stream")
+                    duration=float(info["format"].get("duration",0) or 0)
+                    start=seconds(a.get("start",0))
+                    end=seconds(a["end"]) if "end" in a else min(duration,AUTO_CLIP_SECONDS) if auto_clip else duration
+                    if not duration or end>duration+0.15 or start>=duration or end<=start:raise ValueError(f"Timecode ngoài độ dài nguồn ({duration:.2f}s)")
+                    end=min(end,duration)
+                    if auto_clip:a.update(start=start,end=end)
+                    self.update(n,"Cắt video",f"{start:.1f}–{end:.1f}s / nguồn {duration:.1f}s")
+                    cmd=[self.tool("ffmpeg"),"-hide_banner","-loglevel","error","-nostdin","-y","-ss",str(start),"-i",str(media),"-t",str(end-start),"-map","0:v:0","-map","0:a:0?","-vf","scale=w='min(1920,iw)':h=-2","-c:v","libx264","-preset","veryfast","-threads","4","-crf","20","-pix_fmt","yuv420p","-c:a","aac","-b:a","160k","-movflags","+faststart",str(staged)]
+                    self.run_command(cmd,limit=180)
+                    result_duration=float(self.run_command([ffprobe,"-v","error","-show_entries","format=duration","-of","csv=p=0",str(staged)],limit=15).strip())
+                    if abs(result_duration-(end-start))>0.35:raise RuntimeError(f"Đoạn cắt lệch thời lượng: {result_duration:.2f}s")
+            self.check()
+            sha=digest(staged)
+            with self.lock:
+                if sha in hashes or (kind=="image" and any((dh^h).bit_count()<=2 for h in image_hashes)):
+                    self.record(a,src,"duplicate","Trùng nội dung file hoặc ảnh rất giống");return False
+                os.replace(staged,final)
+                hashes.add(sha)
+                if kind=="image":image_hashes.append(dh)
+                rel=self.relative(final);self.identities[ident]=rel
+                self.record(a,src,"review" if review else "ok","Tư liệu tìm thử chưa duyệt; không nằm trong kho dựng" if review else "",rel)
+            self.log("  OK: "+rel)
+            self.update(n,"Đã lưu",rel)
+            return True
+    def write_reports(self):
+        self.output.mkdir(parents=True,exist_ok=True)
+        report=self.output/"AUTO_MEDIA_REPORT.json"
+        status_counts={}
+        for row in self.rows: status_counts[row["status"]]=status_counts.get(row["status"],0)+1
+        report.write_text(json.dumps({"version":VERSION,"summary":status_counts,"items":self.rows},ensure_ascii=False,indent=2),encoding="utf-8")
+        with (self.output/"AUTO_MEDIA_REPORT.csv").open("w",encoding="utf-8-sig",newline="") as f:
+            fields=["part","type","status","title","source","start","end","file","license","license_url","attribution","detail"]
+            w=csv.DictWriter(f,fieldnames=fields);w.writeheader();w.writerows(self.rows)
+        return status_counts
+    def run_group(self,n,a,src,media_pool):
+        self.check()
+        wanted=src.get("count",1) if src["kind"]=="commons_search" else 1
+        done=0
+        try:
+            if src["kind"]=="commons_search":
+                if not self.allow_search:
+                    self.record(a,src,"missing","Chế độ chính xác: cần link/file cụ thể; không tự chọn đại theo từ khóa")
+                    self.update(n,"Thiếu",f"0/{wanted} • cần nguồn đã chọn")
+                    return
+                # Search candidates stay outside the production pools until manually approved.
+                providers=[("Openverse",lambda:self.openverse(src)),("Wikimedia",lambda:self.commons(src,a["type"]))] if a["type"]=="image" else [("Wikimedia",lambda:self.commons(src,a["type"]))]
+                seen=set()
+                for pname,getter in providers:
+                    if done>=wanted:break
+                    self.check();self.update(n,"Tìm kiếm",f"{pname} • {done}/{wanted}")
+                    self.log(f"[{n}/{self.group_total}] Tìm kiếm {pname}: {src['query']}")
+                    try:
+                        candidates=iter(getter())
+                        while done<wanted:
+                            self.check()
+                            batch=[]
+                            while len(batch)<min(self.workers,wanted-done):
+                                c=next(candidates,None)
+                                if c is None:break
+                                if c.get("url") in seen:continue
+                                seen.add(c.get("url"));batch.append(c)
+                            if not batch:break
+                            futures={media_pool.submit(self.process,a,c,n):c for c in batch}
+                            for fut in as_completed(futures):
+                                c=futures[fut]
+                                try:
+                                    if fut.result():done+=1
+                                except Cancelled:raise
+                                except Exception as e:
+                                    self.record(a,c,"failed",str(e));self.log(f"[{n}] Lỗi nguồn: {e}")
+                                self.update(n,"Đang xử lý",f"Đã có {done}/{wanted}")
+                    except Cancelled:raise
+                    except Exception as e:
+                        self.log(f"[{n}] {pname}: {e}")
+                        self.record(a,src,"provider_error",f"{pname}: {e}")
+                if done<wanted:
+                    self.record(a,src,"missing",f"Cần {wanted}, có {done}; bổ sung nguồn thủ công")
+                    self.update(n,"Thiếu",f"{done}/{wanted} file")
+                else:self.update(n,"Chờ duyệt",f"{done}/{wanted} file gợi ý")
+            else:
+                result=media_pool.submit(self.process,a,src,n).result()
+                self.update(n,"Hoàn tất" if result else "Trùng",f"{int(result)}/1 file")
+        except Cancelled:
+            self.record(a,src,"cancelled","Đã dừng");self.update(n,"Đã dừng","")
+        except Exception as e:
+            self.record(a,src,"failed",str(e));self.update(n,"Lỗi",str(e));self.log(f"[{n}] Lỗi: {e}")
+    def run(self):
+        plan=load_plan(self.plan_path);self.cache.mkdir(parents=True,exist_ok=True)
+        assets=plan["assets"];self.group_total=len(assets)
+        tasks=[];seen=set()
+        for n,a in enumerate(assets,1):
+            src=dict(a["source"])
+            if self.valid_parts is not None and a["type"] != "interview" and int(a["part"]) not in self.valid_parts:
+                self.record(a,src,"missing","Số phần không khớp với Voice/TXT hiện tại")
+                self.update(n,"Thiếu","Part không tồn tại trong Voice/TXT")
+                continue
+            for internal in ("commons","search_video","alternative","limit"):src.pop(internal,None)
+            if a["type"] in ("video","interview") and src["kind"] in ("youtube","direct") and ("start" not in a or "end" not in a):
+                self.record(a,src,"missing","Video trực tuyến cần start/end đã xác minh")
+                self.update(n,"Thiếu","Chưa có timecode")
+                continue
+            if src["kind"]!="commons_search":
+                ident=self.identity(a,src)
+                if ident in seen:
+                    self.record(a,src,"duplicate","Mục trước trong Media Plan đã có cùng nguồn và timecode")
+                    self.update(n,"Trùng","Bỏ qua mục lặp");continue
+                seen.add(ident)
+            tasks.append((n,a,src))
+        self.log(f"AUTO MEDIA FAST • {self.workers} luồng xử lý, tối đa 2 video encode cùng lúc")
+        started=time.monotonic()
+        with ThreadPoolExecutor(max_workers=self.workers) as media_pool, ThreadPoolExecutor(max_workers=self.workers) as group_pool:
+            futures={group_pool.submit(self.run_group,n,a,src,media_pool):(n,a,src) for n,a,src in tasks}
+            for f in as_completed(futures):
+                n,a,src=futures[f]
+                try:f.result()
+                except Cancelled:
+                    self.record(a,src,"cancelled","Đã dừng trước khi xử lý");self.update(n,"Đã dừng","")
+                except Exception as e:self.record(a,src,"failed",str(e));self.update(n,"Lỗi",str(e))
+        counts=self.write_reports()
+        self.log(f"Thời gian chạy: {time.monotonic()-started:.1f}s")
+        self.log("Kết quả: "+json.dumps(counts,ensure_ascii=False))
+        self.log("Báo cáo: "+str(self.output/"AUTO_MEDIA_REPORT.csv"))
+        return counts
+

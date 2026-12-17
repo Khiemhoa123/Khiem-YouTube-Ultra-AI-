@@ -1,0 +1,79 @@
+"""CPU-only integration tests for V12 Media Plan tab; no internet or GUI needed."""
+import io,json,shutil,subprocess,tempfile,unittest
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image,ImageDraw
+from media_plan_core_v12 import Engine
+from media_plan_tab_v12 import project_layout,approve_file,pin_intro
+from smart_interview_intro import choose_intro
+from auto_project_v11 import discover
+
+class MediaTabTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.base=Path(self.tmp.name)/"project"
+        self.base.mkdir()
+        for name in ("01 - Voice","02 - Kich Ban TXT","03 - Hinh Anh","04 - Video","05 - Interview","06 - Xuat Video"):
+            (self.base/name).mkdir()
+        (self.base/"01 - Voice/02 - Number 1.mp3").write_bytes(b"demo dummy voice")
+        (self.base/"02 - Kich Ban TXT/02 - Number 1.txt").write_text("test text",encoding="utf-8")
+        (self.base/"03 - Hinh Anh/02 - Number 1").mkdir()
+        im=Image.new("RGB",(640,400),"#123444")
+        ImageDraw.Draw(im).rectangle((20,50,330,250),fill="red")
+        self.photo=Path(self.tmp.name)/"test.jpg";im.save(self.photo)
+        self.base_layout,self.folders,self.parts=project_layout({"project_folder":str(self.base)})
+        self.plan=Path(self.tmp.name)/"Media_Plan.json"
+    def tearDown(self):self.tmp.cleanup()
+    def run_plan(self,assets,allow_search=False,**kwargs):
+        self.plan.write_text(json.dumps({"schema_version":1,"assets":assets}))
+        engine=Engine(self.plan,self.base,folders=self.folders,valid_parts=self.parts,allow_search=allow_search,log=lambda _:None,**kwargs)
+        counts=engine.run()
+        return counts,engine
+    def test_exact_source_to_real_number_and_discovery(self):
+        counts,_=self.run_plan([{"part":2,"type":"image","title":"exact","source":{"kind":"local","path":str(self.photo)}}])
+        self.assertEqual(counts,{"ok":1})
+        paths=list((self.base/"03 - Hinh Anh/02 - Number 1").glob("*.jpg"))
+        self.assertEqual(len(paths),1)
+        self.assertEqual(discover(self.base)["images"],paths)
+        self.assertFalse((self.base/"Images").exists())
+        counts,_=self.run_plan([{"part":99,"type":"image","source":{"kind":"local","path":str(self.photo)}}])
+        self.assertEqual(counts,{"missing":1})
+        self.assertFalse((self.base/"03 - Hinh Anh/99").exists())
+    def test_strict_search_skip(self):
+        with patch.object(Engine,"request",side_effect=AssertionError("Network not permitted in strict mode")):
+            counts,_=self.run_plan([{"part":2,"type":"image","source":{"kind":"commons_search","query":"someone"}}])
+        self.assertEqual(counts,{"missing":1})
+    def test_search_staged_review_and_explicit_promotion(self):
+        item={"results":[{"title":"photo","license":"by","license_version":"4.0","url":"https://example.invalid/photo.jpg","width":640,"height":400}]}
+        def reply(url):return io.BytesIO(json.dumps(item).encode() if "api.openverse.org" in url else self.photo.read_bytes())
+        with patch.object(Engine,"request",side_effect=reply):
+            counts,_=self.run_plan([{"part":2,"type":"image","source":{"kind":"commons_search","query":"someone"}}],True)
+        self.assertEqual(counts,{"review":1})
+        self.assertFalse(list((self.base/"03 - Hinh Anh").rglob("*.jpg")))
+        review=next((self.base/"_AUTO_MEDIA_REVIEW/image/2").glob("*.jpg"))
+        dest,added=approve_file(self.base,self.folders,review,self.parts)
+        self.assertTrue(added);self.assertTrue(dest.is_file());self.assertEqual(dest.parent.name,"02 - Number 1")
+        self.assertEqual(approve_file(self.base,self.folders,review,self.parts),(dest,False))
+        self.assertEqual(len(discover(self.base)["images"]),1)
+        with self.assertRaises(ValueError):approve_file(self.base,self.folders,self.photo,self.parts)
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg/FFprobe not available")
+    def test_exact_opening_pin(self):
+        media=Path(self.tmp.name)/"source.mp4"
+        subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-f","lavfi","-i","testsrc2=size=320x240:rate=25","-f","lavfi","-i","sine=frequency=440","-t","34","-c:v","libx264","-preset","ultrafast","-c:a","aac",str(media)],check=True)
+        counts,eng=self.run_plan([{"part":0,"type":"interview","source":{"kind":"local","path":str(media)},"start":2,"end":32}])
+        self.assertEqual(counts,{"ok":1})
+        output=pin_intro(self.base,self.folders,eng.rows)
+        picked=choose_intro({"interview_folder":str(self.folders["interview"]),"interview_enabled":True,"interview_max_seconds":30},lambda _:None)
+        self.assertEqual(picked["source"],str(output));self.assertEqual(picked["duration"],30);self.assertEqual(picked["source_start"],0)
+        self.assertEqual(picked["selection_mode"],"media_plan_exact")
+        with output.open("ab") as f:f.write(b"tampered")
+        with self.assertRaises(RuntimeError):choose_intro({"interview_folder":str(self.folders["interview"]),"interview_enabled":True},lambda _:None)
+    def test_legacy_layout(self):
+        legacy=Path(self.tmp.name)/"legacy";legacy.mkdir();(legacy/"ảnh").mkdir();(legacy/"video").mkdir()
+        _,folders,_=project_layout({"project_folder":str(legacy)})
+        self.assertEqual(folders["image"].name,"ảnh");self.assertEqual(folders["video"].name,"video")
+    def test_direct_video_without_timecode_is_not_downloaded(self):
+        with patch.object(Engine,"request",side_effect=AssertionError("No download")):
+            counts,_=self.run_plan([{"part":2,"type":"video","source":{"kind":"direct","url":"https://example.invalid/x.mp4"}}],allow_external=True)
+        self.assertEqual(counts,{"missing":1})
+if __name__=="__main__":unittest.main(verbosity=2)

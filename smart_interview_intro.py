@@ -141,6 +141,32 @@ def _speech_candidates(rows, script, max_seconds):
             candidates.append((score, float(first.start), float(dur), phrase))
     return candidates
 
+def _pinned_intro(root, c, log):
+    """Explicit, validated Media Plan opening; no Whisper scan of a fixed clip."""
+    manifest = root / "_media_plan_intro.json"
+    if not manifest.is_file():
+        return None
+    from media_plan_core_v12 import digest
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    root = root.resolve()
+    source = (root / data["relative_file"]).resolve()
+    if not source.is_relative_to(root) or not source.is_file() or source.suffix.lower() not in VIDEO_EXT:
+        raise RuntimeError("Intro Media Plan không còn hợp lệ. Bỏ ghim trong Tab AUTO MEDIA hoặc nhập lại.")
+    if digest(source) != data["sha256"]:
+        raise RuntimeError("Intro đã thay đổi. Bỏ ghim hoặc ghim lại để không cắt nhầm.")
+    duration = float(data["duration"])
+    if not 1 <= duration <= min(30.0,float(c.get("interview_max_seconds",30))):
+        raise RuntimeError("Intro ghim vượt giới hạn thời lượng hiện tại.")
+    info = _probe(source)
+    if not {"audio","video"}.issubset({x.get("codec_type") for x in info.get("streams",[])}):
+        raise RuntimeError("Intro ghim thiếu audio hoặc video.")
+    actual=float(info.get("format",{}).get("duration",0))
+    if abs(actual-duration)>.35:
+        raise RuntimeError("Thời lượng intro ghim không khớp file.")
+    c["_interview_sample_rows"]=[]
+    log(f"INTERVIEW MEDIA PLAN: {source.name} | 0.00s -> {duration:.2f}s | bỏ qua chọn lại Whisper.")
+    return {"source":str(source),"source_start":0.0,"duration":duration,"transcript":"","score":1.0,"selection_mode":"media_plan_exact"}
+
 def choose_intro(c, log):
     """Scan all interviews, compare against all script TXT, select complete speech."""
     folder = str(c.get("interview_folder", "")).strip()
@@ -149,6 +175,9 @@ def choose_intro(c, log):
     root = Path(folder)
     if not root.is_dir():
         raise RuntimeError("Thu muc Interview khong ton tai: " + folder)
+    pinned = _pinned_intro(root, c, log)
+    if pinned is not None:
+        return pinned
     videos = sorted(p for p in root.rglob("*")
                     if p.is_file() and p.suffix.lower() in VIDEO_EXT)
     if not videos:

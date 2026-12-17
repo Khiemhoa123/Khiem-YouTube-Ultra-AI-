@@ -1,0 +1,67 @@
+# Khiêm YouTube V12.1 – AUTO MEDIA (bản thử tích hợp)
+
+Tab **06 AUTO MEDIA** nằm trong Khiêm YouTube V12 Stable, không cần mở ứng dụng riêng.
+Không đổi thuật toán dựng hay CapCut; chỉ thêm bước chuẩn bị tư liệu và tùy chọn ghim đoạn intro.
+
+## Cách chạy
+
+1. Chọn kênh/dự án ở Tab 04 hoặc "Thư mục chung" ở Tab 01.
+2. Sau khi ChatGPT cung cấp Media Plan, chọn Tab 06 và file JSON (nếu tên là Media_Plan.json trong dự án, tab tự điền).
+3. Chọn "Kiểm tra JSON" để xem bảng Number, số lượng, thư mục đích. Bấm BẮT ĐẦU AUTO MEDIA.
+4. Chỉ bật quyền tải nguồn trực tuyến khi bạn đã xác nhận quyền sử dụng. File cụ thể được nhập trực tiếp. Mục tìm theo từ khóa mặc định báo thiếu.
+5. Nếu bật "Cho phép tìm thử", ảnh/video tìm được sẽ nằm trong _AUTO_MEDIA_REVIEW, không được bộ dựng đọc. Xem lại, dùng "Duyệt file tìm thử" để nhập những file đúng vào kho chính. Trong cửa sổ chọn file có thể chọn nhiều file cùng thư mục. Lịch sử duyệt có trong AUTO_MEDIA_APPROVED.jsonl; báo cáo nguồn/giấy phép là AUTO_MEDIA_REPORT.csv/json.
+6. Quay về Tab 01 để kiểm tra tư liệu và xuất CapCut như cũ. Không chạy export/hàng đợi đồng thời với AUTO MEDIA.
+
+## Tương thích project hiện tại
+
+- 01 - Voice: không sửa.
+- 02 - Kich Ban TXT: không sửa.
+- 03 - Hinh Anh/<số file Voice> (hoặc ảnh/<số> đối với dự án legacy).
+- 04 - Video/<số file Voice> (hoặc video/<số> đối với dự án legacy).
+- 05 - Interview/<số> (hoặc vị trí Interview trong dự án được chọn ở Tab 01).
+- 06 - Xuat Video: không sửa.
+
+Tái sử dụng thư mục như "02 - Number 1" vì engine V12 đọc số đầu tên thư mục.
+Media Plan phải dùng đúng **số đứng đầu file Voice/TXT**, không mặc định Number 1 = 1: ví dụ 01 Opening, 02 Number 1, 03 Number 2.
+Interview part 0 dành riêng cho intro gốc; ảnh/video part 0 chỉ hợp lệ nếu có Voice/TXT số 0.
+Tab báo thiếu nếu số ảnh/video không khớp Voice/TXT hiện có. Tư liệu chưa duyệt không nằm trong các thư mục ảnh/video chính.
+
+## Media Plan schema 1
+
+- type: image / video / interview; part: số nguyên 0–999; title: tên ngắn.
+- source.kind: local (path), direct (url trực tiếp HTTPS), youtube (url HTTPS), commons_search (query và count).
+- Với video/interview trực tuyến, bắt buộc timecode start/end xác minh (số giây hoặc HH:MM:SS). Local có thể là clip đã cắt sẵn. Không ghi timecode giả.
+- Các trường tùy chọn: source.license, source.license_url, source.attribution.
+- source.kind=commons_search không được mặc định nhập vào dự án. Bật tùy chọn tìm thử để tìm ảnh qua Openverse/Wikimedia; video Wikimedia lưu tối đa 8 giây đầu nếu không có timecode, phải duyệt.
+- Nếu chưa tìm được link chính xác, không bịa nguồn. Dùng query hoặc ghi rõ mục cần bổ sung.
+
+Ví dụ (đường dẫn chỉ minh họa, phải có file thật):
+```json
+{
+  "schema_version": 1,
+  "project": "Ten_du_an",
+  "assets": [
+    {"part": 0, "type": "interview", "title": "Mở đầu", "source": {"kind": "local", "path": "interview_nguon.mp4"}, "start": "00:05:12", "end": "00:05:42"},
+    {"part": 2, "type": "image", "title": "Ảnh nhân vật", "source": {"kind": "local", "path": "anh_da_chon.jpg"}},
+    {"part": 2, "type": "video", "title": "Cảnh đã chọn", "source": {"kind": "local", "path": "video_nguon.mp4"}, "start": "00:00:12", "end": "00:00:18"}
+  ]
+}
+```
+
+## Intro đã chọn
+
+Nếu bật "Ghim đúng intro part 0" và có đúng một interview part 0 đã cắt thành công, có video + audio và nằm trong giới hạn hiện tại của Tab 02 (tối đa 30 giây), tạo manifest xác minh bằng SHA256 trong thư mục Interview. Khi bật Interview trong bộ dựng chính, nó sử dụng đúng file/độ dài đã ghim thay vì chạy Whisper để chọn lại intro. Bỏ ghim bằng nút trong tab. Nếu clip bị thay đổi hoặc vượt giới hạn, báo lỗi thay vì âm thầm đổi sang clip khác.
+Lưu ý: engine V12 vẫn yêu cầu đủ tư liệu interview khác cho cutaway 2 giây từng Number. Intro ghim không thay thế các clip cutaway, và không thay đổi setting Interview nếu chưa bật.
+
+## Chạy source và đóng gói portable
+
+- Python hiện tại cần Pillow; FFmpeg + FFprobe phải có trong PATH hoặc thư mục tools/ffmpeg (portable đã có công cụ).
+- YouTube: ứng dụng source có thể dùng yt-dlp module đã cài hoặc yt-dlp.exe. Bản portable sử dụng executable yt-dlp.exe ở tools hoặc PATH; build_portable.py đóng gói nếu tìm thấy. Cần đặt file exe đúng nguồn vào tools trước khi build. Không dùng sys.executable -m yt_dlp khi app đang frozen.
+- Không vượt hạn chế truy cập, DRM, đăng nhập, paywall. Chỉ tải nội dung được phép sử dụng.
+- Tối đa 4 luồng mặc định (2/4/6 tùy chọn), hai tiến trình mã hóa đồng thời. Network timeout và cache; nguồn YouTube vẫn tải nguồn trước khi cắt.
+- Nguồn mở được lọc theo metadata giấy phép; vẫn cần xác minh nội dung và quyền sử dụng/ghi công trước khi duyệt.
+
+## Kiểm thử & giới hạn
+
+Chạy: `python -m unittest discover -s tests -p test_media_plan_v12.py -v`.
+Sáu bài kiểm thử offline/mock xác nhận vị trí thư mục V12 thật, số Voice/TXT, tách kho chờ duyệt, duyệt tay, cắt intro 30s đúng timecode và kiểm tra hash, chặn URL video chưa có timecode. Không tự nhận diện khuôn mặt, không xác minh nội dung cảnh; chất lượng lựa chọn do người lập plan/người duyệt xác nhận. Chưa chạy GUI Windows và chưa build/publish EXE.

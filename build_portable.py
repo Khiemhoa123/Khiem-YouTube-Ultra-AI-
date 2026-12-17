@@ -52,7 +52,8 @@ def find_models():
     return found
 
 def locate_binary(name):
-    for p in (ROOT / "tools" / "ffmpeg" / name,
+    for p in (ROOT / "tools" / name,
+              ROOT / "tools" / "ffmpeg" / name,
               ROOT / "ffmpeg" / "bin" / name,
               ROOT / name):
         if p.is_file():
@@ -67,7 +68,7 @@ def main():
         raise RuntimeError("Chỉ hỗ trợ đóng gói trên Windows.")
     if not (ROOT / "khiem_ui.py").is_file():
         raise RuntimeError("Thiếu khiem_ui.py trong thư mục nguồn.")
-    for package in ("PyInstaller", "torch", "transformers", "faster_whisper", "ctranslate2", "pyannote.audio", "torchcodec", "soundfile"):
+    for package in ("PyInstaller", "torch", "transformers", "faster_whisper", "ctranslate2", "pyannote.audio", "torchcodec", "soundfile", "PIL"):
         if importlib.util.find_spec(package) is None:
             raise RuntimeError("Thiếu thư viện " + package + ". Cài vào đúng Python đang build.")
     import torch
@@ -136,6 +137,12 @@ def main():
         add_data(path, "models/" + kind)
     add_data(ffmpeg, "tools/ffmpeg")
     add_data(ffprobe, "tools/ffmpeg")
+    # Optional executable: frozen app must not call itself with -m yt_dlp.
+    ytdlp = locate_binary("yt-dlp.exe")
+    if ytdlp:
+        add_data(ytdlp, "tools")
+    else:
+        say("AUTO MEDIA: thiếu yt-dlp.exe; ảnh/nguồn local vẫn chạy, YouTube cần exe ở tools hoặc PATH.")
     for folder in ("template",):
         if (ROOT / folder).is_dir():
             add_data(ROOT / folder, folder)
