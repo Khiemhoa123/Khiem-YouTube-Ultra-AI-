@@ -6,7 +6,7 @@ import json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
 
 STANDARD={"image":"03 - Hinh Anh","video":"04 - Video","interview":"05 - Interview"}
 PIN_FILE="_media_plan_intro.json"
-TERMINAL={"Hoàn tất","Thiếu","Lỗi","Trùng","Đã dừng","Chờ duyệt"}
+TERMINAL={"Hoàn tất","Thiếu","Lỗi","Trùng","Đã dừng","Chờ duyệt","Giới hạn tải","Có sẵn"}
 
 def project_layout(config):
     """Use the actual V12 folders, matching app.plan shared/structured logic."""
@@ -138,8 +138,12 @@ class MediaPlanTab:
         ttk.Label(frame,textvariable=self.status).pack(anchor="w",pady=(4,5))
         table=ttk.Frame(frame);table.pack(fill="both",expand=True)
         cols=("index","part","type","quantity","dest","stage","detail")
-        self.tree=ttk.Treeview(table,columns=cols,show="headings",height=8)
-        for k,title,w in zip(cols,("STT","Number","Loại","SL","Thư mục","Trạng thái","Chi tiết"),(40,65,75,40,155,120,260)):
+        style=ttk.Style(frame)
+        style.configure("MediaPlan.Treeview",background="#0B2032",fieldbackground="#0B2032",foreground="#E4F2FC",rowheight=29)
+        style.configure("MediaPlan.Treeview.Heading",background="#17374C",foreground="#E4F2FC")
+        style.map("MediaPlan.Treeview",background=[("selected","#235470")],foreground=[("selected","#FFFFFF")])
+        self.tree=ttk.Treeview(table,columns=cols,show="headings",height=8,style="MediaPlan.Treeview")
+        for k,title,w in zip(cols,("STT","Number","Loại","SL","Thư mục","Trạng thái","Chi tiết"),(46,84,75,40,155,140,260)):
             self.tree.heading(k,text=title);self.tree.column(k,minwidth=34,width=w,stretch=k=="detail")
         scroll=ttk.Scrollbar(table,orient="vertical",command=self.tree.yview);self.tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right",fill="y");self.tree.pack(side="left",fill="both",expand=True)
@@ -170,10 +174,13 @@ class MediaPlanTab:
     def preview(self):
         if self.running:return
         try:
-            from media_plan_core_v12 import load_plan
-            _,folders,_=self.context();plan=load_plan(Path(self.plan.get()))
-            self.fill(plan,folders);self.status.set(f"Media Plan hợp lệ • {self.total} nhóm • chưa kiểm tra tư liệu")
-        except Exception as e:messagebox.showerror("AUTO MEDIA",str(e))
+            from media_plan_core_v12 import load_plan,check_project
+            base,folders,_=self.context();plan=load_plan(Path(self.plan.get()))
+            check_project(plan,base)
+            self.fill(plan,folders);self.status.set(f"Đúng dự án: {base.name} • {self.total} nhóm • chưa tải")
+        except Exception as e:
+            self.tree.delete(*self.tree.get_children());self.progress.configure(value=0)
+            self.status.set("JSON chưa hợp lệ hoặc không khớp dự án");messagebox.showerror("AUTO MEDIA",str(e))
     def append(self,msg):
         self.logbox.configure(state="normal");self.logbox.insert("end",str(msg)+"\n");self.logbox.see("end");self.logbox.configure(state="disabled")
     def start(self):
@@ -181,8 +188,9 @@ class MediaPlanTab:
         if self.app.busy or self.app.queue_running:
             messagebox.showwarning("AUTO MEDIA","Dừng/chờ hàng đợi hoặc bộ dựng trước khi thu thập tư liệu.");return
         try:
-            from media_plan_core_v12 import Engine,load_plan
+            from media_plan_core_v12 import Engine,load_plan,check_project
             base,folders,parts=self.context();path=Path(self.plan.get()).resolve();plan=load_plan(path)
+            check_project(plan,base)
             self.fill(plan,folders)
             consent=self.consent.get();search=self.search.get();pin=self.pin.get();workers=int(self.workers.get())
             max_intro=float(self.app.vars["interview_max_seconds"].get())
@@ -199,7 +207,7 @@ class MediaPlanTab:
         self.stop_btn.configure(state="normal")
         def worker():
             try:
-                engine=Engine(path,base,allow_external=consent,allow_search=search,folders=folders,valid_parts=parts,workers=workers,cancel=self.cancel,
+                engine=Engine(path,base,allow_external=consent,allow_search=search,folders=folders,valid_parts=parts,workers=workers,cancel=self.cancel,require_project_match=True,
                               event=lambda n,s,d:self.queue.put(("step",(n,s,d))),log=lambda x:self.queue.put(("log",x)))
                 counts=engine.run()
                 if pin and not self.cancel.is_set():
@@ -221,7 +229,7 @@ class MediaPlanTab:
                     n,s,d=value;iid=str(n)
                     if not self.tree.exists(iid):continue
                     row=list(self.tree.item(iid,"values"));row[5:]=[s,d]
-                    tag="done" if s in ("Hoàn tất","Trùng") else "error" if s in ("Lỗi","Thiếu","Đã dừng") else "warn"
+                    tag="done" if s in ("Hoàn tất","Trùng","Có sẵn") else "error" if s in ("Lỗi","Thiếu","Đã dừng") else "warn"
                     self.tree.item(iid,values=row,tags=(tag,))
                     if s in TERMINAL:self.done.add(n);self.progress.configure(value=len(self.done))
                 else:
@@ -231,7 +239,11 @@ class MediaPlanTab:
                     self.stop_btn.configure(state="disabled")
                     elapsed=time.monotonic()-self.started
                     if action=="error":self.status.set("Lỗi: "+str(value));self.append(value)
-                    else:self.status.set(f"{'Đã dừng' if self.cancel.is_set() else 'Kết thúc'} • {elapsed:.1f}s • {value.get('ok',0)} file mới • {value.get('review',0)} chờ duyệt • {value.get('missing',0)} nhóm thiếu");self.append(value)
+                    else:
+                        errors=sum(value.get(k,0) for k in ("failed","provider_error","rate_limited","missing"))
+                        label="Đã dừng" if self.cancel.is_set() else "Kết thúc có mục chưa tải" if errors else "Kết thúc"
+                        self.status.set(f"{label} • {elapsed:.1f}s • {value.get('ok',0)} mới • {value.get('existing',0)} có sẵn • {value.get('review',0)+value.get('review_existing',0)} chờ duyệt • {value.get('failed',0)+value.get('provider_error',0)} lỗi • {value.get('rate_limited',0)} giới hạn • {value.get('missing',0)} thiếu")
+                        self.append(value)
                     self.sync_project()
         except queue.Empty:pass
         if self.running:self.status.set(f"{'Đang dừng' if self.cancel.is_set() else 'Đang xử lý'} • {len(self.done)}/{self.total} nhóm • {time.monotonic()-self.started:.1f}s")

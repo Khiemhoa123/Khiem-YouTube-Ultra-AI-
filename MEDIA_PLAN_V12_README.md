@@ -1,4 +1,4 @@
-# Khiêm YouTube V12.1 – AUTO MEDIA (bản thử tích hợp)
+# Khiêm YouTube V12.1.1 – AUTO MEDIA (bản thử tích hợp)
 
 Tab **06 AUTO MEDIA** nằm trong Khiêm YouTube V12 Stable, không cần mở ứng dụng riêng.
 Không đổi thuật toán dựng hay CapCut; chỉ thêm bước chuẩn bị tư liệu và tùy chọn ghim đoạn intro.
@@ -26,6 +26,12 @@ Media Plan phải dùng đúng **số đứng đầu file Voice/TXT**, không m�
 Interview part 0 dành riêng cho intro gốc; ảnh/video part 0 chỉ hợp lệ nếu có Voice/TXT số 0.
 Tab báo thiếu nếu số ảnh/video không khớp Voice/TXT hiện có. Tư liệu chưa duyệt không nằm trong các thư mục ảnh/video chính.
 
+## V12.1.1: an toàn dự án và giới hạn tải
+
+- JSON cần `target_project` trùng tên thư mục dự án (không phân biệt dấu, hoa/thường). Media Plan cũ có `project` là tên dự án hoặc bắt đầu đúng tên dự án vẫn dùng được. Sai tên sẽ bị chặn trước khi ghi file.
+- Lỗi HTTP 429 được ghi riêng; không thử lại ngay hoặc đổi ảnh gốc để vượt giới hạn. Nguồn cùng nhóm Wikimedia tạm dừng trong dự án này theo Retry-After (ít nhất 60 giây); chạy lại vẫn giữ thời gian chờ. Nguồn khác tiếp tục. Ưu tiên thumbnail đúng kích thước do nguồn cung cấp.
+- Tổng kết hiển thị riêng mới, có sẵn, chờ duyệt, lỗi, giới hạn và thiếu. Không xóa ảnh/video đã nhập nhầm từ phiên bản cũ.
+
 ## Media Plan schema 1
 
 - type: image / video / interview; part: số nguyên 0–999; title: tên ngắn.
@@ -39,7 +45,7 @@ Ví dụ (đường dẫn chỉ minh họa, phải có file thật):
 ```json
 {
   "schema_version": 1,
-  "project": "Ten_du_an",
+  "target_project": "Ten du an",
   "assets": [
     {"part": 0, "type": "interview", "title": "Mở đầu", "source": {"kind": "local", "path": "interview_nguon.mp4"}, "start": "00:05:12", "end": "00:05:42"},
     {"part": 2, "type": "image", "title": "Ảnh nhân vật", "source": {"kind": "local", "path": "anh_da_chon.jpg"}},

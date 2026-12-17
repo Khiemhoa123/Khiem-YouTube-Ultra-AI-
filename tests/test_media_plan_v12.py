@@ -1,9 +1,10 @@
 """CPU-only integration tests for V12 Media Plan tab; no internet or GUI needed."""
-import io,json,shutil,subprocess,tempfile,unittest
+import io,json,shutil,subprocess,tempfile,unittest,time
+from urllib.error import HTTPError
 from pathlib import Path
 from unittest.mock import patch
 from PIL import Image,ImageDraw
-from media_plan_core_v12 import Engine
+from media_plan_core_v12 import Engine,check_project
 from media_plan_tab_v12 import project_layout,approve_file,pin_intro
 from smart_interview_intro import choose_intro
 from auto_project_v11 import discover
@@ -29,6 +30,43 @@ class MediaTabTest(unittest.TestCase):
         engine=Engine(self.plan,self.base,folders=self.folders,valid_parts=self.parts,allow_search=allow_search,log=lambda _:None,**kwargs)
         counts=engine.run()
         return counts,engine
+    def test_project_guard(self):
+        check_project({"project":"Scottie_Pippen_test_anh_that"},Path("Scottie Pippen"))
+        check_project({"target_project":"Debbie Allen"},Path("DEBBIE ALLEN"))
+        check_project({"target_project":"Đỗ Khiêm"},Path("Do Khiem"))
+        with self.assertRaisesRegex(ValueError,"SAI DỰ ÁN"):
+            check_project({"project":"Scottie_Pippen_test_anh_that"},Path("Debbie Allen"))
+        with self.assertRaises(ValueError):
+            check_project({"target_project":"Debbie Allen 2"},Path("Debbie Allen"))
+        with self.assertRaises(ValueError):
+            check_project({},Path("Debbie Allen"))
+        self.plan.write_text(json.dumps({"schema_version":1,"target_project":"wrong","assets":[{"part":2,"type":"image","source":{"kind":"local","path":str(self.photo)}}]}))
+        engine=Engine(self.plan,self.base,folders=self.folders,require_project_match=True)
+        with patch.object(Engine,"request",side_effect=AssertionError("No network")):
+            with self.assertRaises(ValueError):engine.run()
+        self.assertFalse((self.base/".auto_media_cache").exists())
+        self.assertFalse(list((self.base/"03 - Hinh Anh").rglob("*.jpg")))
+    def test_429_same_provider_and_persisted_cooldown(self):
+        assets=[{"part":2,"type":"image","title":str(i),"source":{"kind":"direct","url":url}} for i,url in enumerate(["https://upload.wikimedia.org/first.jpg","https://commons.wikimedia.org/second.jpg","https://other.invalid/photo.jpg"])]
+        def reply(url):
+            if "wikimedia.org" in url:raise HTTPError(url,429,"Too many requests",{"Retry-After":"120"},None)
+            return io.BytesIO(self.photo.read_bytes())
+        with patch.object(Engine,"request",side_effect=reply) as request:
+            counts,eng=self.run_plan(assets,allow_external=True,workers=6)
+            self.assertEqual(counts,{"rate_limited":2,"ok":1})
+            self.assertEqual(request.call_count,2)
+        self.assertGreater(eng.host_until["wikimedia.org"],time.time()+110)
+        with patch.object(Engine,"request",side_effect=AssertionError("No retries during cooldown")) as request:
+            counts,_=self.run_plan(assets,allow_external=True,workers=6)
+            self.assertEqual(counts,{"rate_limited":2,"existing":1})
+            request.assert_not_called()
+    def test_search_429_stops_same_host(self):
+        assets=[{"part":2,"type":"video","source":{"kind":"commons_search","query":"different "+str(i)}} for i in range(2)]
+        def reply(url):raise HTTPError(url,429,"rate limited",{},None)
+        with patch.object(Engine,"request",side_effect=reply) as request:
+            counts,_=self.run_plan(assets,allow_search=True,workers=6)
+        self.assertEqual(counts,{"rate_limited":2,"missing":2})
+        self.assertEqual(request.call_count,1)
     def test_exact_source_to_real_number_and_discovery(self):
         counts,_=self.run_plan([{"part":2,"type":"image","title":"exact","source":{"kind":"local","path":str(self.photo)}}])
         self.assertEqual(counts,{"ok":1})

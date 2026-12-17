@@ -1,6 +1,7 @@
 """Media Plan nhập tư liệu cho Khiêm YouTube V12, không thay đổi bộ dựng."""
 from __future__ import annotations
-import argparse, csv, hashlib, html, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import argparse, csv, hashlib, html, json, os, re, shutil, subprocess, sys, tempfile, threading, time, unicodedata
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
@@ -9,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from PIL import Image, ImageOps
 
-VERSION = "12.1-media-tab-beta"
+VERSION = "12.1.1-media-tab-beta"
 NETWORK_TIMEOUT = 12
 IMAGE_LIMIT = 30 * 1024 * 1024
 SEARCH_VIDEO_LIMIT = 80 * 1024 * 1024
@@ -20,6 +21,27 @@ FOLDERS = {"image": "03 - Hinh Anh", "video": "04 - Video", "interview": "05 - I
 Image.MAX_IMAGE_PIXELS = 60_000_000
 
 class Cancelled(Exception): pass
+class RateLimited(Exception): pass
+
+def project_tokens(value):
+    value=unicodedata.normalize("NFKD",str(value or "").casefold().replace("đ","d"))
+    value="".join(c for c in value if not unicodedata.combining(c))
+    return re.findall(r"[^\W_]+",value,flags=re.UNICODE)
+
+def check_project(plan, base):
+    """Require an explicit folder identity or a matching legacy project prefix."""
+    actual=Path(base).name
+    explicit=plan.get("target_project")
+    label=explicit if explicit is not None else plan.get("project")
+    if not isinstance(label,str) or not label.strip():
+        raise ValueError(f"Media Plan thiếu tên dự án. Thêm target_project: {actual!r} vào JSON sau khi kiểm tra đúng nội dung.")
+    expected=project_tokens(label); selected=project_tokens(actual)
+    match=bool(expected and selected and expected==selected)
+    if explicit is None and len("".join(selected))>=8:
+        match=match or expected[:len(selected)]==selected
+    if not match:
+        raise ValueError(f"SAI DỰ ÁN: Media Plan dành cho {label!r}, nhưng đang chọn {actual!r}. Chọn đúng dự án hoặc đúng JSON. Chưa tải/ghi bất kỳ tư liệu nào.")
+
 
 def safe(s):
     return re.sub(r"[^a-zA-Z0-9_-]+", "_", str(s)).strip("_")[:70] or "media"
@@ -79,11 +101,12 @@ def load_plan(path):
     return plan
 
 class Engine:
-    def __init__(self, plan_path, output, allow_external=False, log=print, cancel=None, workers=4, event=None, folders=None, allow_search=False, valid_parts=None):
+    def __init__(self, plan_path, output, allow_external=False, log=print, cancel=None, workers=4, event=None, folders=None, allow_search=False, valid_parts=None, require_project_match=False):
         self.plan_path = Path(plan_path).resolve()
         self.output = Path(output).resolve()
         self.allow_external = allow_external
         self.allow_search = allow_search
+        self.require_project_match = require_project_match
         self.valid_parts = None if valid_parts is None else set(valid_parts)
         self.folders = {k:Path(v).resolve() for k,v in (folders or {k:self.output/name for k,name in FOLDERS.items()}).items()}
         self.review_root = self.output / "_AUTO_MEDIA_REVIEW"
@@ -104,6 +127,15 @@ class Engine:
         self.network = threading.BoundedSemaphore(self.workers)
         self.encoders = threading.BoundedSemaphore(2)
         self.provider_cooldown = {}
+        self.host_locks={}
+        self.host_last={}
+        self.cooldown_file=self.cache/"host_cooldown.json"
+        try:
+            raw=json.loads(self.cooldown_file.read_text(encoding="utf-8"))
+            self.host_until={k:float(v) for k,v in raw.items() if float(v)>time.time()}
+        except (OSError,ValueError,TypeError,AttributeError):
+            self.host_until={}
+
         self.group_done = 0
         self.group_counts = {}
         self.group_total = 0
@@ -165,6 +197,51 @@ class Engine:
         r = urlopen(Request(url, headers={"User-Agent":USER_AGENT}), timeout=NETWORK_TIMEOUT)
         if not is_https(r.geturl()): r.close(); raise ValueError("URL chuyển hướng không an toàn")
         return r
+    @staticmethod
+    def host_key(url):
+        host=(urlparse(url).hostname or "").lower()
+        return "wikimedia.org" if host=="wikimedia.org" or host.endswith(".wikimedia.org") else host
+    def cooldown_message(self,host,until):
+        return f"{host}: HTTP 429 • Tạm dừng nguồn đến {time.strftime('%H:%M:%S',time.localtime(until))}. Chạy lại sau thời điểm này."
+    def set_cooldown(self,host,headers=None):
+        retry=(headers or {}).get("Retry-After","")
+        try: delay=float(retry)
+        except (ValueError,TypeError):
+            try:delay=parsedate_to_datetime(retry).timestamp()-time.time()
+            except (ValueError,TypeError,OverflowError,AttributeError):delay=60
+        if not (0<=delay<float("inf")):delay=60
+        until=time.time()+max(60,delay)
+        with self.lock:
+            self.host_until[host]=max(until,self.host_until.get(host,0))
+            try:
+                self.cache.mkdir(parents=True,exist_ok=True)
+                tmp=self.cooldown_file.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self.host_until),encoding="utf-8")
+                os.replace(tmp,self.cooldown_file)
+            except OSError as e:self.log(f"Không lưu được thời gian chờ nguồn: {e}")
+        return self.host_until[host]
+    @contextmanager
+    def network_response(self,url):
+        host=self.host_key(url)
+        with self.keyed_lock(self.host_locks,host):
+            self.check()
+            with self.lock:until=self.host_until.get(host,0)
+            if until>time.time():raise RateLimited(self.cooldown_message(host,until))
+            # Space Wikimedia requests; other hosts can still run concurrently.
+            if host=="wikimedia.org":
+                delay=.75-(time.monotonic()-self.host_last.get(host,0))
+                if delay>0 and self.cancel.wait(delay):raise Cancelled()
+            with self.network:
+                self.check()
+                try:
+                    with self.request(url) as response:yield response
+                except HTTPError as e:
+                    if e.code==429:
+                        until=self.set_cooldown(host,e.headers)
+                        raise RateLimited(self.cooldown_message(host,until)) from e
+                    raise
+                finally:self.host_last[host]=time.monotonic()
+
     def download(self,url,limit=MAX_BYTES,n=0):
         dest=self.cache/(key(url)+".bin")
         lock=self.keyed_lock(self.source_locks,str(dest))
@@ -175,32 +252,31 @@ class Engine:
                 self.update(n,"Tải","Có sẵn trong cache");return dest
             temp=dest.with_suffix(".part")
             try:
-                with self.network:
-                    self.check()
-                    self.update(n,"Tải","Đang kết nối nguồn")
+                self.check()
+                self.update(n,"Tải","Đang kết nối nguồn")
+                with self.network_response(url) as r,temp.open("wb") as f:
                     started=time.monotonic(); last=0
-                    with self.request(url) as r,temp.open("wb") as f:
-                        length=int(getattr(r,"headers",{}).get("Content-Length","0") or 0)
-                        if length>limit: raise ValueError(f"Nguồn quá lớn ({length/1048576:.1f} MB)")
-                        total=0
-                        reader=getattr(r,"read1",r.read)
-                        while True:
-                            self.check()
-                            if time.monotonic()-started>120: raise TimeoutError("Tải quá 120s, bỏ qua nguồn")
-                            block=reader(256*1024)
-                            if not block:break
-                            total+=len(block)
-                            if total>limit: raise ValueError(f"Nguồn vượt giới hạn {limit//1048576} MB")
-                            f.write(block)
-                            now=time.monotonic()
-                            if now-last>=1.0:
-                                last=now
-                                label=f"{total/1048576:.1f} MB"+(f" / {length/1048576:.1f} MB ({min(100,100*total/length):.0f}%)" if length else "")
-                                self.update(n,"Tải",label)
-                        if total==0: raise ValueError("Nguồn rỗng")
-                        if length and total!=length: raise ValueError("Tệp tải thiếu dữ liệu")
-                    os.replace(temp,dest)
-                    return dest
+                    length=int(getattr(r,"headers",{}).get("Content-Length","0") or 0)
+                    if length>limit: raise ValueError(f"Nguồn quá lớn ({length/1048576:.1f} MB)")
+                    total=0
+                    reader=getattr(r,"read1",r.read)
+                    while True:
+                        self.check()
+                        if time.monotonic()-started>120: raise TimeoutError("Tải quá 120s, bỏ qua nguồn")
+                        block=reader(256*1024)
+                        if not block:break
+                        total+=len(block)
+                        if total>limit: raise ValueError(f"Nguồn vượt giới hạn {limit//1048576} MB")
+                        f.write(block)
+                        now=time.monotonic()
+                        if now-last>=1.0:
+                            last=now
+                            label=f"{total/1048576:.1f} MB"+(f" / {length/1048576:.1f} MB ({min(100,100*total/length):.0f}%)" if length else "")
+                            self.update(n,"Tải",label)
+                    if total==0: raise ValueError("Nguồn rỗng")
+                    if length and total!=length: raise ValueError("Tệp tải thiếu dữ liệu")
+                os.replace(temp,dest)
+                return dest
             finally:temp.unlink(missing_ok=True)
     def query_json(self,url,provider):
         cached=self.cache/("search_"+key(url)+".json")
@@ -212,18 +288,17 @@ class Engine:
             with self.lock:
                 if time.monotonic()<self.provider_cooldown.get(provider,0): raise RuntimeError(f"{provider} đang bận, tạm ngừng truy vấn")
             try:
-                with self.network:
-                    self.check()
-                    with self.request(url) as r:
-                        buf=bytearray();start=time.monotonic();reader=getattr(r,"read1",r.read)
-                        while True:
-                            self.check()
-                            if time.monotonic()-start>15:raise TimeoutError(f"{provider} phản hồi quá lâu")
-                            chunk=reader(65536)
-                            if not chunk:break
-                            buf.extend(chunk)
-                            if len(buf)>4*1024*1024:raise ValueError("Phản hồi tìm kiếm quá lớn")
-                    data=json.loads(buf)
+                self.check()
+                with self.network_response(url) as r:
+                    buf=bytearray();start=time.monotonic();reader=getattr(r,"read1",r.read)
+                    while True:
+                        self.check()
+                        if time.monotonic()-start>15:raise TimeoutError(f"{provider} phản hồi quá lâu")
+                        chunk=reader(65536)
+                        if not chunk:break
+                        buf.extend(chunk)
+                        if len(buf)>4*1024*1024:raise ValueError("Phản hồi tìm kiếm quá lớn")
+                data=json.loads(buf)
                 if "error" in data:
                     err=data["error"]
                     if isinstance(err,dict) and ("busy" in err.get("code","") or "ratelimit" in err.get("code","")):
@@ -275,7 +350,7 @@ class Engine:
             raise PermissionError("Chưa xác nhận quyền sử dụng nguồn trực tuyến trong giao diện.")
         if kind == "direct":
             try:return self.download(src["url"],src.get("limit",MAX_BYTES),n)
-            except Cancelled:raise
+            except (Cancelled,RateLimited):raise
             except Exception:
                 alt=src.get("alternative")
                 if not alt or alt==src["url"] or not is_https(alt):raise
@@ -339,8 +414,8 @@ class Engine:
                 self.identities[ident]=self.relative(final);hashes.add(digest(final))
                 if kind=="image":image_hashes.append(dh)
                 self.record(a,src,"review_existing" if review else "existing","Đã xử lý từ lần trước",self.identities[ident])
-            self.update(n,"Có sẵn",final.name)
-            return True
+            self.update(n,"Kiểm tra file cũ",final.name)
+            return "existing"
         media=self.get_source(src,n)
         self.update(n,"Xử lý",src.get("title",a.get("title","")))
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
@@ -427,10 +502,14 @@ class Engine:
                                 try:
                                     if fut.result():done+=1
                                 except Cancelled:raise
+                                except RateLimited as e:
+                                    self.record(a,c,"rate_limited",str(e));self.log(f"[{n}] {e}")
                                 except Exception as e:
                                     self.record(a,c,"failed",str(e));self.log(f"[{n}] Lỗi nguồn: {e}")
                                 self.update(n,"Đang xử lý",f"Đã có {done}/{wanted}")
                     except Cancelled:raise
+                    except RateLimited as e:
+                        self.log(f"[{n}] {e}");self.record(a,src,"rate_limited",str(e))
                     except Exception as e:
                         self.log(f"[{n}] {pname}: {e}")
                         self.record(a,src,"provider_error",f"{pname}: {e}")
@@ -440,13 +519,17 @@ class Engine:
                 else:self.update(n,"Chờ duyệt",f"{done}/{wanted} file gợi ý")
             else:
                 result=media_pool.submit(self.process,a,src,n).result()
-                self.update(n,"Hoàn tất" if result else "Trùng",f"{int(result)}/1 file")
+                self.update(n,"Có sẵn" if result=="existing" else "Hoàn tất" if result else "Trùng",f"{int(bool(result))}/1 file")
         except Cancelled:
             self.record(a,src,"cancelled","Đã dừng");self.update(n,"Đã dừng","")
+        except RateLimited as e:
+            self.record(a,src,"rate_limited",str(e));self.update(n,"Giới hạn tải",str(e));self.log(f"[{n}] {e}")
         except Exception as e:
             self.record(a,src,"failed",str(e));self.update(n,"Lỗi",str(e));self.log(f"[{n}] Lỗi: {e}")
     def run(self):
-        plan=load_plan(self.plan_path);self.cache.mkdir(parents=True,exist_ok=True)
+        plan=load_plan(self.plan_path)
+        if self.require_project_match:check_project(plan,self.output)
+        self.cache.mkdir(parents=True,exist_ok=True)
         assets=plan["assets"];self.group_total=len(assets)
         tasks=[];seen=set()
         for n,a in enumerate(assets,1):
