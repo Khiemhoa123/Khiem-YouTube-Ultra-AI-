@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from PIL import Image, ImageOps
 
-VERSION = "12.1.2-multi-source-beta"
+VERSION = "12.1.3-fast-video-beta"
 NETWORK_TIMEOUT = 12
 IMAGE_LIMIT = 30 * 1024 * 1024
 SEARCH_VIDEO_LIMIT = 80 * 1024 * 1024
@@ -103,12 +103,13 @@ def load_plan(path):
     return plan
 
 class Engine:
-    def __init__(self, plan_path, output, allow_external=False, log=print, cancel=None, workers=4, event=None, folders=None, allow_search=False, valid_parts=None, require_project_match=False):
+    def __init__(self, plan_path, output, allow_external=False, log=print, cancel=None, workers=4, event=None, folders=None, allow_search=False, valid_parts=None, require_project_match=False, fast_youtube=False):
         self.plan_path = Path(plan_path).resolve()
         self.output = Path(output).resolve()
         self.allow_external = allow_external
         self.allow_search = allow_search
         self.require_project_match = require_project_match
+        self.fast_youtube = fast_youtube
         self.valid_parts = None if valid_parts is None else set(valid_parts)
         self.folders = {k:Path(v).resolve() for k,v in (folders or {k:self.output/name for k,name in FOLDERS.items()}).items()}
         self.review_root = self.output / "_AUTO_MEDIA_REVIEW"
@@ -187,6 +188,84 @@ class Engine:
                 raise
         if p.returncode: raise RuntimeError((err or out).decode(errors="replace").strip()[-1400:] or f"Lỗi {p.returncode}")
         return out.decode(errors="replace")
+    def run_youtube_command(self,args,n,limit=150):
+        """Stream real yt-dlp status without blocking the UI or guessing percentages."""
+        from collections import deque
+        import queue,signal
+        self.check()
+        kw={"creationflags":subprocess.CREATE_NO_WINDOW} if os.name=="nt" else {"start_new_session":True}
+        data=queue.Queue();tail=deque(maxlen=20);started=time.monotonic();last_event=0
+        with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",bufsize=1,**kw) as p:
+            def read():
+                try:
+                    for line in p.stdout:data.put(line.strip())
+                finally:data.put(None)
+            threading.Thread(target=read,daemon=True).start()
+            done=False
+            try:
+                while not done or p.poll() is None:
+                    self.check()
+                    now=time.monotonic()
+                    if now-started>limit:raise TimeoutError(f"Tải YouTube quá {limit}s; đã dừng để không treo hàng đợi.")
+                    try:line=data.get(timeout=.25)
+                    except queue.Empty:line=""
+                    if line is None:done=True;continue
+                    if line:
+                        tail.append(line)
+                        if line.startswith("MEDIA_PROGRESS "):
+                            self.update(n,"Tải",line.removeprefix("MEDIA_PROGRESS ").strip()[:180]);last_event=now
+                        elif line.startswith(("[download]","[Merger]","[VideoRemuxer]")) and now-last_event>=.5:
+                            self.update(n,"Tải",line[:180]);last_event=now
+                        elif line.startswith("frame=") and now-last_event>=1:
+                            self.update(n,"Tải đoạn",line[:180]);last_event=now
+                    if now-last_event>=2:
+                        self.update(n,"Tải",f"YouTube • đang nhận dữ liệu/xử lý • {now-started:.0f}s");last_event=now
+            except (Cancelled,TimeoutError):
+                # yt-dlp may start FFmpeg. Stop this process tree only.
+                if p.poll() is None:
+                    if os.name=="nt":
+                        subprocess.run(["taskkill","/PID",str(p.pid),"/T","/F"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5,check=False,creationflags=subprocess.CREATE_NO_WINDOW)
+                    else:
+                        try:os.killpg(p.pid,signal.SIGTERM)
+                        except ProcessLookupError:pass
+                    try:p.wait(timeout=3)
+                    except subprocess.TimeoutExpired:p.kill();p.wait()
+                raise
+        if p.returncode:raise RuntimeError("\n".join(tail)[-1400:] or f"yt-dlp lỗi {p.returncode}")
+    def youtube_probe(self,path):
+        return json.loads(self.run_command([self.tool("ffprobe"),"-v","error","-show_format","-show_streams","-of","json",str(path)],limit=15))
+    def youtube_download(self,src,n,section=None):
+        import importlib.util
+        try:downloader=[self.tool("yt-dlp")]
+        except RuntimeError:
+            if getattr(sys,"frozen",False) or not importlib.util.find_spec("yt_dlp"):
+                raise RuntimeError("Thiếu yt-dlp; đặt yt-dlp.exe và deno.exe trong tools.")
+            downloader=[sys.executable,"-m","yt_dlp"]
+        # Reuse a full source from previous runs before requesting a new section.
+        full=self.cache/("yt_"+key(src["url"])+".mp4")
+        if full.is_file() and full.stat().st_size:
+            self.update(n,"Tải","Có sẵn video nguồn trong cache");return full,False
+        prefix=full.with_suffix("") if section is None else self.cache/("yt_section_"+key([src["url"],*section]))
+        final=prefix.with_suffix(".mp4")
+        with self.keyed_lock(self.source_locks,str(prefix)):
+            self.check()
+            if full.is_file() and full.stat().st_size:return full,False
+            if final.is_file() and final.stat().st_size:
+                self.update(n,"Tải","Dùng đoạn video đã tải");return final,section is not None
+            self.update(n,"Tải đoạn" if section else "Tải",f"YouTube • {section[0]:.2f}–{section[1]:.2f}s" if section else "YouTube • tải video nguồn được cấp quyền")
+            args=downloader+["--no-playlist","--newline","--progress","--progress-delta","1","--progress-template","download:MEDIA_PROGRESS %(progress._percent_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s","--socket-timeout","12","--retries","1","--fragment-retries","1","--concurrent-fragments","3","--max-filesize","1G","--ffmpeg-location",str(Path(self.tool("ffmpeg")).parent),"-f","bv*[height<=1080]+ba/b[height<=1080]","--merge-output-format","mp4","--remux-video","mp4"]
+            if section is not None:args+=["--download-sections",f"*{section[0]:.3f}-{section[1]:.3f}","--force-keyframes-at-cuts"]
+            # Publish cache only after download and probing succeeded. Partial files never count as cached.
+            with tempfile.TemporaryDirectory(dir=self.cache,prefix="youtube_") as td:
+                output=Path(td)/"download.mp4"
+                with self.network:self.run_youtube_command(args+["-o",str(output.with_suffix(""))+".%(ext)s","--",src["url"]],n,limit=150)
+                if not output.is_file() or not output.stat().st_size:raise RuntimeError("Không lấy được MP4 từ nguồn YouTube.")
+                info=self.youtube_probe(output);duration=float(info.get("format",{}).get("duration",0) or 0)
+                if duration<=0 or not any(x.get("codec_type")=="video" for x in info.get("streams",[])):raise RuntimeError("Nguồn tải không có video hợp lệ")
+                if section is not None and abs(duration-(section[1]-section[0]))>.35:
+                    raise RuntimeError(f"Đoạn tải nhanh lệch thời lượng ({duration:.2f}s). Bỏ chọn tải nhanh và chạy lại để cắt từ nguồn gốc.")
+                self.check();os.replace(output,final)
+            return final,section is not None
     def tool(self, name):
         binary=name+(".exe" if os.name=="nt" else "")
         roots=(Path(__file__).resolve().parent,Path(sys.executable).resolve().parent,Path(getattr(sys,"_MEIPASS",Path(__file__).parent)))
@@ -412,26 +491,8 @@ class Engine:
                 if not alt or alt==src["url"] or not is_https(alt):raise
                 self.update(n,"Tải","Thumbnail lỗi; thử ảnh gốc")
                 return self.download(alt,src.get("limit",MAX_BYTES),n)
-        if kind == "youtube": 
-            import importlib.util
-            try:
-                downloader=[self.tool("yt-dlp")]
-            except RuntimeError:
-                if getattr(sys,"frozen",False):
-                    raise RuntimeError("Portable cần yt-dlp.exe trong thư mục tools của KhiemYoutube.exe (hoặc PATH). Không thể chạy Python -m từ EXE.")
-                if not importlib.util.find_spec("yt_dlp"):
-                    raise RuntimeError("Thiếu yt-dlp; cài vào Python hiện tại hoặc đặt yt-dlp.exe trong tools.")
-                downloader=[sys.executable,"-m","yt_dlp"]
-            prefix=self.cache/("yt_"+key(src["url"]))
-            final=prefix.with_suffix(".mp4")
-            with self.keyed_lock(self.source_locks,str(prefix)):
-                self.check()
-                if final.exists() and final.stat().st_size:return final
-                self.update(n,"Tải","YouTube • tải video nguồn được cấp quyền")
-                with self.network:
-                    self.run_command(downloader+["--no-playlist","--no-progress","--no-warnings","--socket-timeout","12","--retries","1","--fragment-retries","1","--concurrent-fragments","3","--max-filesize","1G","--ffmpeg-location",str(Path(self.tool("ffmpeg")).parent),"-f","bv*[height<=1080]+ba/b[height<=1080]","--merge-output-format","mp4","--remux-video","mp4","-o",str(prefix)+".%(ext)s","--",src["url"]],limit=150)
-                if not final.exists():raise RuntimeError("Không lấy được MP4 từ nguồn YouTube.")
-                return final
+        if kind == "youtube":
+            return self.youtube_download(src,n)[0]
         raise ValueError("Nguồn không hợp lệ")
     @staticmethod
     def dhash(path):
@@ -465,6 +526,7 @@ class Engine:
                 else:
                     result=float(self.run_command([self.tool("ffprobe"),"-v","error","-show_entries","format=duration","-of","csv=p=0",str(final)],limit=15).strip())
                     if auto_clip:a.update(start=0,end=min(result,AUTO_CLIP_SECONDS))
+                    elif "start" in a and "end" in a and abs(result-(seconds(a["end"])-seconds(a["start"])))>.35:raise ValueError("File cũ lệch thời lượng")
             except Exception:raise RuntimeError(f"File cũ không hợp lệ; chuyển ra ngoài rồi thử lại: {final.name}")
             with self.lock:
                 self.identities[ident]=self.relative(final);hashes.add(digest(final))
@@ -472,7 +534,11 @@ class Engine:
                 self.record(a,src,"review_existing" if review else "existing","Đã xử lý từ lần trước",self.identities[ident])
             self.update(n,"Kiểm tra file cũ",final.name)
             return "existing"
-        media=self.get_source(src,n)
+        section_download=False
+        if self.fast_youtube and src["kind"]=="youtube":
+            if not self.allow_external:raise PermissionError("Chưa xác nhận quyền tải nguồn trực tuyến.")
+            media,section_download=self.youtube_download(src,n,(seconds(a["start"]),seconds(a["end"])))
+        else:media=self.get_source(src,n)
         self.update(n,"Xử lý",src.get("title",a.get("title","")))
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             staged=Path(tmp)/("media"+ext)
@@ -491,12 +557,14 @@ class Engine:
                     info=json.loads(raw)
                     if not any(s.get("codec_type")=="video" for s in info.get("streams",[])):raise ValueError("Không có video stream")
                     duration=float(info["format"].get("duration",0) or 0)
-                    start=seconds(a.get("start",0))
-                    end=seconds(a["end"]) if "end" in a else min(duration,AUTO_CLIP_SECONDS) if auto_clip else duration
+                    original_start=seconds(a.get("start",0))
+                    original_end=seconds(a["end"]) if "end" in a else min(duration,AUTO_CLIP_SECONDS) if auto_clip else duration
+                    start,end=(0,original_end-original_start) if section_download else (original_start,original_end)
+                    if kind=="interview" and not any(x.get("codec_type")=="audio" for x in info.get("streams",[])):raise ValueError("Interview phải có âm thanh.")
                     if not duration or end>duration+0.15 or start>=duration or end<=start:raise ValueError(f"Timecode ngoài độ dài nguồn ({duration:.2f}s)")
                     end=min(end,duration)
                     if auto_clip:a.update(start=start,end=end)
-                    self.update(n,"Cắt video",f"{start:.1f}–{end:.1f}s / nguồn {duration:.1f}s")
+                    self.update(n,"Cắt video",f"{original_start:.1f}–{original_end:.1f}s • chuẩn hóa đoạn tải nhanh" if section_download else f"{start:.1f}–{end:.1f}s / nguồn {duration:.1f}s")
                     cmd=[self.tool("ffmpeg"),"-hide_banner","-loglevel","error","-nostdin","-y","-ss",str(start),"-i",str(media),"-t",str(end-start),"-map","0:v:0","-map","0:a:0?","-vf","scale=w='min(1920,iw)':h=-2","-c:v","libx264","-preset","veryfast","-threads","4","-crf","20","-pix_fmt","yuv420p","-c:a","aac","-b:a","160k","-movflags","+faststart",str(staged)]
                     self.run_command(cmd,limit=180)
                     result_duration=float(self.run_command([ffprobe,"-v","error","-show_entries","format=duration","-of","csv=p=0",str(staged)],limit=15).strip())
@@ -510,7 +578,7 @@ class Engine:
                 hashes.add(sha)
                 if kind=="image":image_hashes.append(dh)
                 rel=self.relative(final);self.identities[ident]=rel
-                self.record(a,src,"review" if review else "ok","Tư liệu tìm thử chưa duyệt; không nằm trong kho dựng" if review else "",rel)
+                self.record(a,src,"review" if review else "ok","Tư liệu tìm thử chưa duyệt; không nằm trong kho dựng" if review else "Tải đoạn trực tiếp (kiểm tra nội dung đoạn cắt trước khi dùng)" if section_download else "",rel)
             self.log("  OK: "+rel)
             self.update(n,"Đã lưu",rel)
             return True

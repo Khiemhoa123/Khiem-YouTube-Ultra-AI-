@@ -1,7 +1,14 @@
-# Khiêm YouTube V12.1.2 – AUTO MEDIA (bản thử tích hợp)
+# Khiêm YouTube V12.1.3 – AUTO MEDIA (bản thử tích hợp)
 
 Tab **06 AUTO MEDIA** nằm trong Khiêm YouTube V12 Stable, không cần mở ứng dụng riêng.
 Không đổi thuật toán dựng hay CapCut; chỉ thêm bước chuẩn bị tư liệu và tùy chọn ghim đoạn intro.
+
+## V12.1.3: tải video YouTube theo đoạn (thử nghiệm)
+- Chế độ mặc định vẫn tải nguồn đầy đủ rồi cắt chính xác (như V12.1.2 đã được thử trên Windows).
+- Bật YouTube: tải riêng đoạn (thử nghiệm) để yt-dlp yêu cầu đúng timecode, ép keyframe tại điểm cắt. Kiểm tra lại thời lượng và nội dung trước khi ghim/sử dụng. Nếu lỗi, bỏ chọn và dùng chế độ cũ; không tự tải lại toàn bộ.
+- Dùng lại cache video gốc hoặc đoạn đã tải; chỉ lưu cache sau khi xác minh MP4. Đầu ra cũ hợp lệ được tái sử dụng, không ghi đè. Thử tốc độ trong dự án riêng hoặc clip chưa từng tải.
+- Hiện phần trăm/tốc độ/ETA nếu yt-dlp có trả dữ liệu; nguồn tải qua FFmpeg có thể chỉ hiện trạng thái và thời gian đã chạy. Chặn thiếu audio với interview.
+- Chỉ tải nguồn có quyền; không thay đổi cơ chế xác nhận.
 
 ## Cách chạy
 

@@ -157,6 +157,7 @@ class MediaPlanTab:
         self.search=tk.BooleanVar(master=frame,value=False)
         self.consent=tk.BooleanVar(master=frame,value=False)
         self.pin=tk.BooleanVar(master=frame,value=False)
+        self.fast_youtube=tk.BooleanVar(master=frame,value=False)
         self.workers=tk.StringVar(master=frame,value="4")
         self.status=tk.StringVar(master=frame,value="Chọn dự án ở Tab 01/04, sau đó chọn Media Plan.")
         self.project=tk.StringVar(master=frame,value="")
@@ -173,6 +174,7 @@ class MediaPlanTab:
         options2=ttk.Frame(frame);options2.pack(fill="x",pady=(0,5))
         ttk.Checkbutton(options2,text="Có quyền tải, sử dụng nguồn trực tuyến đã chọn",variable=self.consent).pack(side="left")
         ttk.Checkbutton(options2,text="Ghim đúng intro part 0",variable=self.pin).pack(side="right")
+        ttk.Checkbutton(options2,text="YouTube: tải riêng đoạn (thử nghiệm)",variable=self.fast_youtube).pack(side="left",padx=16)
         controls=ttk.Frame(frame);controls.pack(fill="x",pady=(0,5))
         self.start_btn=app.studio_button(controls,"BẮT ĐẦU AUTO MEDIA",self.start,primary=True);self.start_btn.pack(side="left")
         self.stop_btn=app.studio_button(controls,"DỪNG",self.stop);self.stop_btn.pack(side="left",padx=5);self.stop_btn.configure(state="disabled")
@@ -241,7 +243,7 @@ class MediaPlanTab:
             base,folders,parts=self.context();path=Path(self.plan.get()).resolve();plan=load_plan(path)
             check_project(plan,base)
             self.fill(plan,folders)
-            consent=self.consent.get();search=self.search.get();pin=self.pin.get();workers=int(self.workers.get())
+            consent=self.consent.get();search=self.search.get();pin=self.pin.get();workers=int(self.workers.get());fast_youtube=self.fast_youtube.get()
             max_intro=float(self.app.vars["interview_max_seconds"].get())
             # In legacy project mode get_config keeps the interview setting from Tab 01.
             self.app.vars["interview_folder"].set(str(folders["interview"]))
@@ -256,7 +258,7 @@ class MediaPlanTab:
         self.stop_btn.configure(state="normal")
         def worker():
             try:
-                engine=Engine(path,base,allow_external=consent,allow_search=search,folders=folders,valid_parts=parts,workers=workers,cancel=self.cancel,require_project_match=True,
+                engine=Engine(path,base,allow_external=consent,allow_search=search,folders=folders,valid_parts=parts,workers=workers,cancel=self.cancel,require_project_match=True,fast_youtube=fast_youtube,
                               event=lambda n,s,d:self.queue.put(("step",(n,s,d))),log=lambda x:self.queue.put(("log",x)))
                 counts=engine.run()
                 if pin and not self.cancel.is_set():

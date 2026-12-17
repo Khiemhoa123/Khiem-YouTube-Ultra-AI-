@@ -1,5 +1,5 @@
 """CPU-only integration tests for V12 Media Plan tab; no internet or GUI needed."""
-import io,json,shutil,subprocess,tempfile,unittest,time
+import io,json,shutil,subprocess,tempfile,unittest,time,sys
 from urllib.error import HTTPError
 from pathlib import Path
 from unittest.mock import patch
@@ -184,19 +184,16 @@ class MediaTabTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg/FFprobe not available")
     def test_youtube_simulated_download_one_source_two_cuts(self):
         source=self.video_fixture()
-        original_tool=Engine.tool;original_run=Engine.run_command;downloads=[]
+        original_tool=Engine.tool;downloads=[]
         def tool(e,name):return "yt-dlp-test-double" if name=="yt-dlp" else original_tool(e,name)
-        def command(e,args,limit=180):
-            if args[0]=="yt-dlp-test-double":
-                downloads.append(args)
-                target=Path(args[args.index("-o")+1].replace(".%(ext)s",".mp4"))
-                shutil.copyfile(source,target)
-                return ""
-            return original_run(e,args,limit)
+        def command(e,args,n,limit=150):
+            downloads.append(args)
+            target=Path(args[args.index("-o")+1].replace(".%(ext)s",".mp4"))
+            shutil.copyfile(source,target)
         url="https://www.youtube.com/watch?v=TESTONLY123"
         plan=[{"part":0,"type":"interview","title":"intro","source":{"kind":"youtube","url":url},"start":2,"end":32},
               {"part":2,"type":"video","title":"clip","source":{"kind":"youtube","url":url},"start":12,"end":18}]
-        with patch.object(Engine,"tool",tool),patch.object(Engine,"run_command",command):
+        with patch.object(Engine,"tool",tool),patch.object(Engine,"run_youtube_command",command):
             counts,eng=self.run_plan(plan,allow_external=True,workers=4)
         self.assertEqual(counts,{"ok":2});self.assertEqual(len(downloads),1)
         opening=pin_intro(self.base,self.folders,eng.rows)
@@ -230,6 +227,46 @@ class MediaTabTest(unittest.TestCase):
         counts,_=self.run_plan([{"part":2,"type":"video","source":{"kind":"local","path":str(source)},"start":35,"end":45}])
         self.assertEqual(counts,{"failed":1})
         self.assertFalse(list((self.base/"04 - Video").rglob("*.mp4")))
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg/FFprobe not available")
+    def test_youtube_fast_section_keeps_original_timecode(self):
+        source=self.video_fixture();calls=[];original_tool=Engine.tool
+        def tool(e,name):return "yt-dlp-test-double" if name=="yt-dlp" else original_tool(e,name)
+        def command(e,args,n,limit=150):
+            calls.append(args)
+            self.assertIn("--force-keyframes-at-cuts",args)
+            self.assertEqual(args[args.index("--download-sections")+1],"*12.000-18.000")
+            dest=args[args.index("-o")+1].replace(".%(ext)s",".mp4")
+            subprocess.run(["ffmpeg","-v","error","-y","-ss","12","-i",str(source),"-t","6","-c:v","libx264","-c:a","aac",dest],check=True)
+        asset={"part":2,"type":"video","source":{"kind":"youtube","url":"https://www.youtube.com/watch?v=TESTONLY123"},"start":12,"end":18}
+        with patch.object(Engine,"tool",tool),patch.object(Engine,"run_youtube_command",command):
+            counts,eng=self.run_plan([asset],allow_external=True,fast_youtube=True)
+        self.assertEqual(counts,{"ok":1});self.assertEqual(len(calls),1);row=eng.rows[0]
+        self.assertEqual((row["start"],row["end"]),(12,18))
+        self.assertIn("Tải đoạn",row["detail"])
+        dest=self.base/row["file"]
+        self.assertAlmostEqual(float(self.video_probe(dest)["format"]["duration"]),6,delta=.15)
+        raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(dest),"-frames:v","1","-vf","scale=1:1","-f","rawvideo","-pix_fmt","rgb24","-"])
+        self.assertGreater(raw[1],200)
+        dest.unlink()
+        with patch.object(Engine,"tool",tool),patch.object(Engine,"run_youtube_command",side_effect=AssertionError("Use cached section")):
+            counts,_=self.run_plan([asset],allow_external=True,fast_youtube=True)
+        self.assertEqual(counts,{"ok":1})
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg/FFprobe not available")
+    def test_fast_bad_duration_refuses_publish(self):
+        source=self.video_fixture();original_tool=Engine.tool
+        def tool(e,name):return "yt-dlp-test-double" if name=="yt-dlp" else original_tool(e,name)
+        def command(e,args,n,limit=150):
+            shutil.copyfile(source,args[args.index("-o")+1].replace(".%(ext)s",".mp4"))
+        asset={"part":2,"type":"video","source":{"kind":"youtube","url":"https://www.youtube.com/watch?v=TESTONLY123"},"start":12,"end":18}
+        with patch.object(Engine,"tool",tool),patch.object(Engine,"run_youtube_command",command):
+            counts,_=self.run_plan([asset],allow_external=True,fast_youtube=True)
+        self.assertEqual(counts,{"failed":1})
+        self.assertFalse(list((self.base/"04 - Video").rglob("*.mp4")))
+        self.assertFalse(list((self.base/".auto_media_cache").glob("yt_section_*.mp4")))
+    def test_youtube_progress_reports_real_output(self):
+        events=[];engine=Engine(self.plan,self.base,event=lambda *x:events.append(x))
+        engine.run_youtube_command([sys.executable,"-c","print('MEDIA_PROGRESS 37.0% | 2MiB/s | ETA 00:04', flush=True)"],1,limit=10)
+        self.assertIn((1,"Tải","37.0% | 2MiB/s | ETA 00:04"),events)
     def test_legacy_layout(self):
         legacy=Path(self.tmp.name)/"legacy";legacy.mkdir();(legacy/"ảnh").mkdir();(legacy/"video").mkdir()
         _,folders,_=project_layout({"project_folder":str(legacy)})
