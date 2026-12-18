@@ -142,6 +142,8 @@ def plan(c, log):
         scripts = indexed(c['txt'], {'.txt'})
     from smart_script_first_v12 import prepare as prepare_story, score_media, query_at
     story = prepare_story(scripts, log)
+    from logo_guard_v123 import enabled as logo_enabled, LogoGuard, choose_candidate
+    logo_guard = LogoGuard(c, log) if logo_enabled(c) else None
     fps = int(c['fps'])
 
     # Stable selection for identical inputs, useful for repeatable CapCut edits.
@@ -337,6 +339,7 @@ def plan(c, log):
         def pick(kind, nf, context, query):
             t = nf / fps
             candidates = []
+            logo_alternatives = {}
 
             for src in pools[kind]:
                 h = hashes[src]
@@ -477,6 +480,11 @@ def plan(c, log):
                     # returning to a source already represented on the timeline.
                     score += 2.5 if video_source_use.get(h, 0) == 0 else 0.0
                     score -= min(1.0, video_source_use.get(h, 0) * 0.15)
+                if logo_guard is not None and kind == 'video':
+                    logo_alternatives[src] = sorted(
+                        set((l, (l + r) / 2, r)),
+                        key=lambda x: (abs(x - start), x)
+                    )
                 candidates.append((
                     score,
                     gap,
@@ -486,6 +494,8 @@ def plan(c, log):
                     start
                 ))
 
+            if logo_guard is not None and kind == 'video':
+                return choose_candidate(candidates, logo_alternatives, t, logo_guard)
             return (
                 max(candidates)
                 if candidates
@@ -610,6 +620,8 @@ def plan(c, log):
                 raise ValueError(
                     f'Phần {n}: hết tư liệu '
                     f'tại {pos / fps:.2f}s'
+                    + ('; LỌC LOGO đang bật. Bổ sung cảnh sạch hoặc kiểm tra ảnh mẫu.'
+                       if logo_guard is not None else '')
                 )
 
             if kind != preferred:

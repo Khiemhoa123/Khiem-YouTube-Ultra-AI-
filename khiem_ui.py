@@ -90,6 +90,8 @@ DEFAULTS = {
     "transition_time": "0.5",
     "iz": "110",
     "vz": "100",
+    "logo_mode": "Tắt",
+    "logo_reference": "",
     "res": "3840x2160",
     "fps": "30",
     "gpu": True,
@@ -102,7 +104,7 @@ DEFAULTS = {
 class KhiemYoutube:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("KHIEM YOUTUBE V12.2 | AUTO MEDIA")
+        self.root.title("KHIEM YOUTUBE V12.3 BETA | LOGO GUARD")
         self.root.geometry("1240x850")
         self.root.minsize(1000, 650)
         self.root.configure(bg=COLORS["bg"])
@@ -771,7 +773,7 @@ class KhiemYoutube:
 
         tk.Label(header, text="▣  KHIÊM YOUTUBE", bg=COLORS["bg"],
                  fg=COLORS["text"], font=("Segoe UI", 22, "bold")).pack(side="left")
-        tk.Label(header, text="  |  ULTRA AI STUDIO v12.2  |  AUTO MEDIA", bg=COLORS["bg"],
+        tk.Label(header, text="  |  ULTRA AI STUDIO v12.3 BETA  |  LOGO GUARD", bg=COLORS["bg"],
                  fg=COLORS["accent"], font=("Segoe UI", 14, "bold")).pack(side="left")
 
         self.balance_status = tk.StringVar(value="Chưa có kết quả")
@@ -1692,6 +1694,28 @@ class KhiemYoutube:
         ttk.Label(intro,text="Intro tối đa (giây)").pack(side="left")
         ttk.Entry(intro,textvariable=self.vars["interview_max_seconds"],width=5).pack(side="left",padx=5)
         ttk.Label(editor_body, text="CapCut: Mờ đen native; các hiệu ứng khác dành cho MP4.", wraplength=850).grid(row=2,column=0,columnspan=2,sticky="w",pady=4)
+        logo = ttk.LabelFrame(editor_body, text="LỌC LOGO TƯ LIỆU VIDEO (BETA)", padding=8)
+        logo.grid(row=4, column=0, columnspan=2, sticky="ew", padx=5, pady=6)
+        logo.columnconfigure(1, weight=1)
+        ttk.Label(logo, text="Chế độ").grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Combobox(logo, textvariable=self.vars["logo_mode"],
+                     values=("Tắt", "Tránh logo mẫu"), state="readonly", width=22).grid(
+                         row=0, column=1, sticky="w", padx=6, pady=3)
+        ttk.Label(logo, text="Ảnh logo mẫu").grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Entry(logo, textvariable=self.vars["logo_reference"]).grid(
+            row=1, column=1, sticky="ew", padx=6, pady=3)
+        def choose_logo_reference():
+            filename = filedialog.askopenfilename(
+                title="Chọn ảnh chụp đã cắt sát logo cần tránh",
+                filetypes=[("Ảnh logo", "*.png *.jpg *.jpeg *.webp *.bmp"), ("Tất cả", "*.*")])
+            if filename:
+                self.vars["logo_reference"].set(filename)
+        ttk.Button(logo, text="Chọn ảnh", command=choose_logo_reference).grid(
+            row=1, column=2, sticky="e", pady=3)
+        ttk.Label(logo, text="Dò logo theo ảnh mẫu ở bốn góc; ưu tiên cảnh thay thế. "
+                  "Không xóa watermark, không đổi video gốc và không tác động interview.",
+                  wraplength=800).grid(row=2, column=0, columnspan=3, sticky="w", pady=3)
+
 
     def build_export(self):
         self.log_panel = ttk.Frame(self.split, padding=(8, 4))
@@ -1871,6 +1895,8 @@ class KhiemYoutube:
         job = self.queue_selected()
         if not job or job["status"] == "running":
             return
+        for key in ("logo_mode", "logo_reference"):
+            self.vars[key].set(str(job["config"].get(key, DEFAULTS[key])))
         for key, value in job["config"].items():
             if key in self.vars:
                 self.vars[key].set(str(value))
@@ -2136,6 +2162,10 @@ class KhiemYoutube:
                     "Zoom phải từ 100 đến 150%."
                 )
 
+        from logo_guard_v123 import enabled as logo_enabled, reference_digest
+        if logo_enabled(config):
+            reference_digest(config)
+
         if not config["effects"]:
             config["effects"] = ["Tĩnh"]
 
@@ -2201,7 +2231,7 @@ class KhiemYoutube:
         )
 
         self.log(
-            "=== KHIÊM YOUTUBE V10.1 ULTRA AI ==="
+            "=== KHIÊM YOUTUBE V12.3 LOGO GUARD BETA ==="
         )
         self.log(
             "Chế độ: " + mode
@@ -2259,6 +2289,14 @@ class KhiemYoutube:
                             source_manifest.append((str(item.relative_to(folder)),
                                                     field, stat.st_size, stat.st_mtime_ns))
             # Invalidate old timelines once after script-first planner upgrade.
+            from logo_guard_v123 import enabled as logo_enabled, reference_digest
+            if logo_enabled(config):
+                fingerprint_fields["_logo_reference_sha256"] = reference_digest(config)
+                fingerprint_fields["_logo_guard_version"] = "sampled_template_v1"
+            else:
+                # Existing projects without the opt-in do not need to re-run CLIP.
+                fingerprint_fields.pop("logo_mode", None)
+                fingerprint_fields.pop("logo_reference", None)
             fingerprint_fields["_planner_version"] = "scan_all_balance_v15"
             fingerprint = hashlib.sha256(json.dumps(
                 [fingerprint_fields, source_manifest], ensure_ascii=False,
