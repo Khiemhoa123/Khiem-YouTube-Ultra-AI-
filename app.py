@@ -620,7 +620,7 @@ def plan(c, log):
                 raise ValueError(
                     f'Phần {n}: hết tư liệu '
                     f'tại {pos / fps:.2f}s'
-                    + ('; LỌC LOGO đang bật. Bổ sung cảnh sạch hoặc kiểm tra ảnh mẫu.'
+                    + ('; LỌC LOGO đang bật. Bổ sung tư liệu hoặc xem lại chế độ lọc.'
                        if logo_guard is not None else '')
                 )
 

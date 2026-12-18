@@ -1699,20 +1699,30 @@ class KhiemYoutube:
         logo.columnconfigure(1, weight=1)
         ttk.Label(logo, text="Chế độ").grid(row=0, column=0, sticky="w", pady=3)
         ttk.Combobox(logo, textvariable=self.vars["logo_mode"],
-                     values=("Tắt", "Tránh logo mẫu"), state="readonly", width=22).grid(
+                     values=("Tắt", "Tự dò logo góc", "Tránh logo mẫu"), state="readonly", width=22).grid(
                          row=0, column=1, sticky="w", padx=6, pady=3)
-        ttk.Label(logo, text="Ảnh logo mẫu").grid(row=1, column=0, sticky="w", pady=3)
-        ttk.Entry(logo, textvariable=self.vars["logo_reference"]).grid(
-            row=1, column=1, sticky="ew", padx=6, pady=3)
+        ref_label = ttk.Label(logo, text="Ảnh logo mẫu")
+        ref_label.grid(row=1, column=0, sticky="w", pady=3)
+        ref_entry = ttk.Entry(logo, textvariable=self.vars["logo_reference"])
+        ref_entry.grid(row=1, column=1, sticky="ew", padx=6, pady=3)
         def choose_logo_reference():
             filename = filedialog.askopenfilename(
                 title="Chọn ảnh chụp đã cắt sát logo cần tránh",
                 filetypes=[("Ảnh logo", "*.png *.jpg *.jpeg *.webp *.bmp"), ("Tất cả", "*.*")])
             if filename:
                 self.vars["logo_reference"].set(filename)
-        ttk.Button(logo, text="Chọn ảnh", command=choose_logo_reference).grid(
-            row=1, column=2, sticky="e", pady=3)
-        ttk.Label(logo, text="Dò logo theo ảnh mẫu ở bốn góc; ưu tiên cảnh thay thế. "
+        ref_button = ttk.Button(logo, text="Chọn ảnh", command=choose_logo_reference)
+        ref_button.grid(row=1, column=2, sticky="e", pady=3)
+        def update_logo_controls(*_):
+            with_reference = self.vars["logo_mode"].get() == "Tránh logo mẫu"
+            for widget in (ref_label, ref_entry, ref_button):
+                if with_reference:
+                    widget.grid()
+                else:
+                    widget.grid_remove()
+        self.vars["logo_mode"].trace_add("write", update_logo_controls)
+        update_logo_controls()
+        ttk.Label(logo, text="Tự dò logo góc: không cần ảnh mẫu, lọc khi Kiểm tra dữ liệu. "
                   "Không xóa watermark, không đổi video gốc và không tác động interview.",
                   wraplength=800).grid(row=2, column=0, columnspan=3, sticky="w", pady=3)
 
@@ -2162,8 +2172,8 @@ class KhiemYoutube:
                     "Zoom phải từ 100 đến 150%."
                 )
 
-        from logo_guard_v123 import enabled as logo_enabled, reference_digest
-        if logo_enabled(config):
+        from logo_guard_v123 import requires_reference, reference_digest
+        if requires_reference(config):
             reference_digest(config)
 
         if not config["effects"]:
@@ -2289,10 +2299,13 @@ class KhiemYoutube:
                             source_manifest.append((str(item.relative_to(folder)),
                                                     field, stat.st_size, stat.st_mtime_ns))
             # Invalidate old timelines once after script-first planner upgrade.
-            from logo_guard_v123 import enabled as logo_enabled, reference_digest
+            from logo_guard_v123 import enabled as logo_enabled, requires_reference, reference_digest
             if logo_enabled(config):
-                fingerprint_fields["_logo_reference_sha256"] = reference_digest(config)
-                fingerprint_fields["_logo_guard_version"] = "sampled_template_v1"
+                if requires_reference(config):
+                    fingerprint_fields["_logo_reference_sha256"] = reference_digest(config)
+                else:
+                    fingerprint_fields.pop("logo_reference", None)
+                fingerprint_fields["_logo_guard_version"] = "auto_corner_v2"
             else:
                 # Existing projects without the opt-in do not need to re-run CLIP.
                 fingerprint_fields.pop("logo_mode", None)

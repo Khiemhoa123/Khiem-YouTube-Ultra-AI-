@@ -1,4 +1,4 @@
-"""Reference-logo screening for ordinary video cutaways.
+"""Sampled corner-overlay screening for ordinary video cutaways.
 
 Only selects alternative source segments. Never erases marks, alters source media,
 or modifies an interview. Detection is sampled and cannot certify rights.
@@ -11,6 +11,7 @@ import math
 import subprocess
 
 MODE_OFF = "Tắt"
+MODE_AUTO = "Tự dò logo góc"
 MODE_AVOID = "Tránh logo mẫu"
 CORNERS = ("trên trái", "trên phải", "dưới trái", "dưới phải")
 MAX_REF_BYTES = 20 * 1024 * 1024
@@ -18,6 +19,10 @@ SCORE_THRESHOLD = 0.84
 
 
 def enabled(config):
+    return config.get("logo_mode", MODE_OFF) in (MODE_AUTO, MODE_AVOID)
+
+
+def requires_reference(config):
     return config.get("logo_mode", MODE_OFF) == MODE_AVOID
 
 
@@ -151,26 +156,104 @@ class ReferenceMatcher:
         return None
 
 
+def detect_persistent_overlay(frames):
+    """Conservative cue: stable two-direction edges amid changing corner pixels.
+
+    It is not a generic logo classifier. A static scene or a one-direction
+    letterbox edge does not provide enough evidence for a logo candidate.
+    """
+    import numpy as np
+    if len(frames) < 3:
+        return None
+    if len({frame.shape for frame in frames}) != 1:
+        raise ValueError("Kích thước khung mẫu không nhất quán.")
+    stack = np.stack(frames).astype(np.int16)
+    _, height, width = stack.shape
+    if height < 40 or width < 40:
+        return None
+
+    spread = stack.max(axis=0) - stack.min(axis=0)
+    stable = spread <= 19
+    motion = spread >= 30
+    # Compare gradients at the same pixel across all sampled times. A logo
+    # often retains sharp edges while footage behind or near it changes.
+    dx = np.abs(np.diff(stack, axis=2, append=stack[:, :, -1:]))
+    dy = np.abs(np.diff(stack, axis=1, append=stack[:, -1:, :]))
+    edge_x = stable & (dx.min(axis=0) >= 18) & (np.median(dx, axis=0) >= 28)
+    edge_y = stable & (dy.min(axis=0) >= 18) & (np.median(dy, axis=0) >= 28)
+    # Exclude the frame boundary; do not classify hard letterbox borders.
+    margin = max(2, min(height, width) // 90)
+    edge_x[:margin, :] = edge_x[-margin:, :] = False
+    edge_y[:margin, :] = edge_y[-margin:, :] = False
+    edge_x[:, :margin] = edge_x[:, -margin:] = False
+    edge_y[:, :margin] = edge_y[:, -margin:] = False
+
+    rh, rw = max(12, int(height * .36)), max(12, int(width * .36))
+    for corner, y0, x0 in zip(CORNERS, (0, 0, height-rh, height-rh),
+                               (0, width-rw, 0, width-rw)):
+        ex = edge_x[y0:y0+rh, x0:x0+rw]
+        ey = edge_y[y0:y0+rh, x0:x0+rw]
+        combined = ex | ey
+        if combined.sum() < 18:
+            continue
+        # Several spatial windows catch compact logo shapes without needing
+        # an image template, OCR, or an extra AI model.
+        for raw_h, raw_w in ((.065,.105), (.105,.17), (.16,.24)):
+            wh, ww = max(12, round(height*raw_h)), max(14, round(width*raw_w))
+            if wh > rh or ww > rw:
+                continue
+            step_y, step_x = max(2, wh//4), max(2, ww//4)
+            ys = sorted(set(range(0, rh-wh+1, step_y)) | {rh-wh})
+            xs = sorted(set(range(0, rw-ww+1, step_x)) | {rw-ww})
+            for y in ys:
+                for x in xs:
+                    xm = ex[y:y+wh, x:x+ww]
+                    ym = ey[y:y+wh, x:x+ww]
+                    count = int((xm | ym).sum())
+                    area = wh * ww
+                    if count < max(18, .03*area) or count > .40*area:
+                        continue
+                    # Require edges in both directions; straight borders,
+                    # subtitles stretching across the screen and solid bars
+                    # are not enough by themselves.
+                    if xm.sum() < 8 or ym.sum() < 8:
+                        continue
+                    py = max(6, wh//2)
+                    px = max(6, ww//2)
+                    around = motion[max(0,y0+y-py):min(height,y0+y+wh+py),
+                                    max(0,x0+x-px):min(width,x0+x+ww+px)]
+                    if around.size and around.mean() >= .24:
+                        return corner
+    return None
+
+
 class LogoGuard:
     def __init__(self, config, log):
-        path = Path(str(config["logo_reference"])).expanduser()
-        self.matcher = ReferenceMatcher(_load_reference(path))
+        self.auto = not requires_reference(config)
+        self.matcher = None
+        if not self.auto:
+            path = Path(str(config["logo_reference"])).expanduser()
+            self.matcher = ReferenceMatcher(_load_reference(path))
         self.log = log
         self.probe = lru_cache(maxsize=1024)(self._probe)
         self.reported = set()
-        log("LỌC LOGO: Dò ảnh mẫu ở bốn góc, chỉ chọn cảnh thay thế; không sửa watermark hay video nguồn.")
+        if self.auto:
+            log("LỌC LOGO: Tự dò dấu hiệu đồ họa cố định ở các góc, không cần ảnh mẫu. Đây là lọc ước tính.")
+        else:
+            log("LỌC LOGO: Dò ảnh mẫu ở bốn góc, chỉ chọn cảnh thay thế; không sửa watermark hay video nguồn.")
 
     def _read_frames(self, source, start, duration, single=False):
         vf = "scale=480:270:force_original_aspect_ratio=decrease,format=gray"
+        sample_rate = 3 if self.auto and duration < 3 else 1
         if not single:
-            vf = "fps=1:start_time=0," + vf
+            vf = f"fps={sample_rate}:start_time=0," + vf
         args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", str(start),
                 "-i", source, "-t", str(duration), "-an", "-sn", "-dn",
                 "-vf", vf, "-threads", "1"]
         if single:
             args += ["-frames:v", "1"]
         else:
-            args += ["-frames:v", str(max(1, math.ceil(duration) + 1))]
+            args += ["-frames:v", str(max(1, math.ceil(duration * sample_rate) + 1))]
         args += ["-c:v", "pgm", "-f", "image2pipe", "pipe:1"]
         result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -184,6 +267,14 @@ class LogoGuard:
                 frames = self._read_frames(source, start, duration, single=True)
             if not frames:
                 return "unknown", "Không đọc được khung hình"
+            if self.auto:
+                if len(frames) < 3:
+                    # Do not mislabel very short candidates as logo-free.
+                    return "uncertain", "Đoạn ngắn, chưa đủ khung để tự dò logo"
+                corner = detect_persistent_overlay(frames)
+                if corner:
+                    return "matched", f"nghi có đồ họa/logo cố định góc {corner}"
+                return "clean", ""
             for frame in frames:
                 hit = self.matcher.detect(frame)
                 if hit:
@@ -198,8 +289,9 @@ class LogoGuard:
         status, detail = self.probe(*key)
         if status != "clean" and key not in self.reported:
             self.reported.add(key)
-            self.log(f"LỌC LOGO: Bỏ cảnh {Path(source).name} @ {start:.2f}s: {detail}")
-        return status == "clean"
+            action = "Cần xem lại" if status == "uncertain" else "Bỏ cảnh"
+            self.log(f"LỌC LOGO: {action} {Path(source).name} @ {start:.2f}s: {detail}")
+        return status in ("clean", "uncertain")
 
 
 def choose_candidate(candidates, alternatives, duration, guard):

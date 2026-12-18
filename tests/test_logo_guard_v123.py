@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 
 from logo_guard_v123 import (
     LogoGuard, ReferenceMatcher, _frames_from_pgm, choose_candidate,
-    enabled, reference_digest, MODE_AVOID,
+    enabled, requires_reference, reference_digest, detect_persistent_overlay, MODE_AUTO, MODE_AVOID,
 )
 
 
@@ -35,10 +35,32 @@ def frame_with_logo(reference, corner):
     return frame
 
 
+def moving_frames(corner=None, seed=31):
+    rng = np.random.default_rng(seed)
+    frames = []
+    for _ in range(5):
+        ar = rng.integers(30, 160, size=(270, 480), dtype=np.uint8)
+        if corner is not None:
+            im = Image.fromarray(ar)
+            draw = ImageDraw.Draw(im)
+            x = 10 if "trái" in corner else 415
+            y = 10 if "trên" in corner else 235
+            draw.rectangle((x, y, x+48, y+22), fill=20, outline=240, width=2)
+            draw.line((x+5, y+17, x+18, y+4, x+30, y+17), fill=237, width=3)
+            draw.rectangle((x+32, y+5, x+42, y+8), fill=210)
+            draw.rectangle((x+31, y+13, x+42, y+17), fill=210)
+            ar = np.asarray(im)
+        frames.append(ar)
+    return frames
+
+
 class LogoGuardTests(unittest.TestCase):
     def test_default_off_and_validate_reference(self):
         self.assertFalse(enabled({}))
         self.assertTrue(enabled({"logo_mode": MODE_AVOID}))
+        self.assertTrue(enabled({"logo_mode": MODE_AUTO}))
+        self.assertFalse(requires_reference({"logo_mode": MODE_AUTO}))
+        self.assertTrue(requires_reference({"logo_mode": MODE_AVOID}))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "ref.png"
             with self.assertRaises(ValueError):
@@ -56,6 +78,47 @@ class LogoGuardTests(unittest.TestCase):
             self.assertIsNotNone(hit, corner)
             self.assertEqual(hit[0], corner)
         self.assertIsNone(matcher.detect(frame_with_logo(ref, None)))
+
+    def test_auto_corner_modes_without_reference(self):
+        for corner in ("trên trái", "trên phải", "dưới trái", "dưới phải"):
+            self.assertEqual(detect_persistent_overlay(moving_frames(corner)), corner)
+        self.assertIsNone(detect_persistent_overlay(moving_frames()))
+        # A static scene is insufficient evidence; a straight letterbox
+        # boundary alone must not be mistaken for graphic/logo.
+        frame = moving_frames()[0]
+        self.assertIsNone(detect_persistent_overlay([frame] * 5))
+        frames = moving_frames()
+        for f in frames:
+            f[:25, :] = 0
+            f[-25:, :] = 0
+        self.assertIsNone(detect_persistent_overlay(frames))
+        self.assertIsNone(detect_persistent_overlay(frames[:2]))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
+    def test_auto_real_video_no_template(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, corner in (("marked", "dưới phải"), ("plain", None)):
+                folder = root / name
+                folder.mkdir()
+                for i, frame in enumerate(moving_frames(corner)):
+                    Image.fromarray(frame).save(folder / f"{i:02}.png")
+                subprocess.run(
+                    ["ffmpeg", "-v", "error", "-y", "-framerate", "1",
+                     "-i", str(folder / "%02d.png"), "-c:v", "libx264",
+                     "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "1",
+                     str(root / (name + ".mp4"))],
+                    check=True, capture_output=True,
+                )
+            logs = []
+            guard = LogoGuard({"logo_mode": MODE_AUTO}, logs.append)
+            self.assertFalse(guard.accepts(root / "marked.mp4", 0, 5), logs)
+            self.assertTrue(guard.accepts(root / "plain.mp4", 0, 5), logs)
+            self.assertTrue(any("nghi có" in line for line in logs))
+            # Re-export with the same candidate within one analysis reuses its result.
+            before = guard.probe.cache_info().hits
+            self.assertTrue(guard.accepts(root / "plain.mp4", 0, 5))
+            self.assertGreater(guard.probe.cache_info().hits, before)
 
     def test_ranked_candidates_use_clean_alternative(self):
         class Guard:
@@ -91,7 +154,7 @@ class LogoGuardTests(unittest.TestCase):
                     check=True, capture_output=True,
                 )
             logs = []
-            guard = LogoGuard({"logo_reference": str(root / "logo.png")}, logs.append)
+            guard = LogoGuard({"logo_mode": MODE_AVOID, "logo_reference": str(root / "logo.png")}, logs.append)
             source = root / "marked.mp4"
             original = source.read_bytes()
             self.assertFalse(guard.accepts(source, 0, 2), logs)
