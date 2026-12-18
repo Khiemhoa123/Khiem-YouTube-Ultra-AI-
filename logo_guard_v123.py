@@ -181,50 +181,74 @@ def detect_persistent_overlay(frames):
     dy = np.abs(np.diff(stack, axis=1, append=stack[:, -1:, :]))
     edge_x = stable & (dx.min(axis=0) >= 18) & (np.median(dx, axis=0) >= 28)
     edge_y = stable & (dy.min(axis=0) >= 18) & (np.median(dy, axis=0) >= 28)
-    # Exclude the frame boundary; do not classify hard letterbox borders.
+    # A translucent overlay may vary in brightness with the background while
+    # keeping the polarity and position of its edges. Inspect that signal too.
+    def faint_edges(gradient):
+        median = np.median(gradient, axis=0)
+        agreement = np.maximum((gradient >= 3).mean(axis=0), (gradient <= -3).mean(axis=0))
+        strength = np.abs(gradient.sum(axis=0)) / np.maximum(1, np.abs(gradient).sum(axis=0))
+        return (np.abs(median) >= 6) & (agreement >= .8) & (strength >= .75)
+
+    faint_x = faint_edges(np.diff(stack, axis=2, append=stack[:, :, -1:]))
+    faint_y = faint_edges(np.diff(stack, axis=1, append=stack[:, -1:, :]))
     margin = max(2, min(height, width) // 90)
-    edge_x[:margin, :] = edge_x[-margin:, :] = False
-    edge_y[:margin, :] = edge_y[-margin:, :] = False
-    edge_x[:, :margin] = edge_x[:, -margin:] = False
-    edge_y[:, :margin] = edge_y[:, -margin:] = False
+    for mask in (edge_x, edge_y, faint_x, faint_y):
+        mask[:margin, :] = mask[-margin:, :] = False
+        mask[:, :margin] = mask[:, -margin:] = False
 
     rh, rw = max(12, int(height * .36)), max(12, int(width * .36))
-    for corner, y0, x0 in zip(CORNERS, (0, 0, height-rh, height-rh),
-                               (0, width-rw, 0, width-rw)):
-        ex = edge_x[y0:y0+rh, x0:x0+rw]
-        ey = edge_y[y0:y0+rh, x0:x0+rw]
-        combined = ex | ey
-        if combined.sum() < 18:
-            continue
-        # Several spatial windows catch compact logo shapes without needing
-        # an image template, OCR, or an extra AI model.
-        for raw_h, raw_w in ((.065,.105), (.105,.17), (.16,.24)):
-            wh, ww = max(12, round(height*raw_h)), max(14, round(width*raw_w))
-            if wh > rh or ww > rw:
+    # Corners and center of each edge. Avoid searching the central subject
+    # area: ordinary faces, clothes and props can be stationary there.
+    regions = (
+        *zip(CORNERS, (0, 0, height-rh, height-rh), (0, width-rw, 0, width-rw)),
+        ("mép trên", 0, (width-rw)//2),
+        ("mép dưới", height-rh, (width-rw)//2),
+        ("mép trái", (height-rh)//2, 0),
+        ("mép phải", (height-rh)//2, width-rw),
+    )
+    def locate(ex_all, ey_all, faint=False):
+        for corner, y0, x0 in regions:
+            ex = ex_all[y0:y0+rh, x0:x0+rw]
+            ey = ey_all[y0:y0+rh, x0:x0+rw]
+            combined = ex | ey
+            total = int(combined.sum())
+            if total < 18:
                 continue
-            step_y, step_x = max(2, wh//4), max(2, ww//4)
-            ys = sorted(set(range(0, rh-wh+1, step_y)) | {rh-wh})
-            xs = sorted(set(range(0, rw-ww+1, step_x)) | {rw-ww})
-            for y in ys:
-                for x in xs:
-                    xm = ex[y:y+wh, x:x+ww]
-                    ym = ey[y:y+wh, x:x+ww]
-                    count = int((xm | ym).sum())
-                    area = wh * ww
-                    if count < max(18, .03*area) or count > .40*area:
-                        continue
-                    # Require edges in both directions; straight borders,
-                    # subtitles stretching across the screen and solid bars
-                    # are not enough by themselves.
-                    if xm.sum() < 8 or ym.sum() < 8:
-                        continue
-                    py = max(6, wh//2)
-                    px = max(6, ww//2)
-                    around = motion[max(0,y0+y-py):min(height,y0+y+wh+py),
-                                    max(0,x0+x-px):min(width,x0+x+ww+px)]
-                    if around.size and around.mean() >= .24:
-                        return corner
-    return None
+            # Compact corner graphics and small horizontal text overlays.
+            for raw_h, raw_w in ((.045,.085), (.065,.105), (.105,.17), (.16,.24)):
+                wh, ww = max(10, round(height*raw_h)), max(14, round(width*raw_w))
+                if wh > rh or ww > rw:
+                    continue
+                step_y, step_x = max(2, wh//4), max(2, ww//4)
+                ys = sorted(set(range(0, rh-wh+1, step_y)) | {rh-wh})
+                xs = sorted(set(range(0, rw-ww+1, step_x)) | {rw-ww})
+                for y in ys:
+                    for x in xs:
+                        xm = ex[y:y+wh, x:x+ww]
+                        ym = ey[y:y+wh, x:x+ww]
+                        count = int((xm | ym).sum())
+                        area = wh * ww
+                        if count < max(18, (.065 if faint else .03)*area) or count > .5*area:
+                            continue
+                        if xm.sum() < 8 or ym.sum() < 8:
+                            continue
+                        if faint:
+                            # Dispersed background texture is not a compact
+                            # graphic, even when random gradients agree.
+                            surround_density = (total-count) / max(1, rh*rw-area)
+                            if count/area < 2.1*surround_density + .025:
+                                continue
+                        py, px = max(6, wh//2), max(6, ww//2)
+                        around = motion[max(0,y0+y-py):min(height,y0+y+wh+py),
+                                        max(0,x0+x-px):min(width,x0+x+ww+px)]
+                        if around.size and around.mean() >= .24:
+                            return corner
+        return None
+
+    hard = locate(edge_x, edge_y)
+    if hard:
+        return hard
+    return locate(faint_x | edge_x, faint_y | edge_y, faint=True)
 
 
 class LogoGuard:
@@ -238,13 +262,13 @@ class LogoGuard:
         self.probe = lru_cache(maxsize=1024)(self._probe)
         self.reported = set()
         if self.auto:
-            log("LỌC LOGO: Tự dò dấu hiệu đồ họa cố định ở các góc, không cần ảnh mẫu. Đây là lọc ước tính.")
+            log("LỌC LOGO: Tự dò ước tính đồ họa, chữ và logo bán trong suốt cố định ở góc/mép khung. Không cần ảnh mẫu.")
         else:
             log("LỌC LOGO: Dò ảnh mẫu ở bốn góc, chỉ chọn cảnh thay thế; không sửa watermark hay video nguồn.")
 
     def _read_frames(self, source, start, duration, single=False):
         vf = "scale=480:270:force_original_aspect_ratio=decrease,format=gray"
-        sample_rate = 3 if self.auto and duration < 3 else 1
+        sample_rate = (3 if duration < 3 else 2) if self.auto else 1
         if not single:
             vf = f"fps={sample_rate}:start_time=0," + vf
         args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", str(start),
@@ -273,7 +297,7 @@ class LogoGuard:
                     return "uncertain", "Đoạn ngắn, chưa đủ khung để tự dò logo"
                 corner = detect_persistent_overlay(frames)
                 if corner:
-                    return "matched", f"nghi có đồ họa/logo cố định góc {corner}"
+                    return "matched", f"nghi có đồ họa/logo cố định: {corner}"
                 return "clean", ""
             for frame in frames:
                 hit = self.matcher.detect(frame)

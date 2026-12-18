@@ -92,6 +92,9 @@ DEFAULTS = {
     "vz": "100",
     "logo_mode": "Tắt",
     "logo_reference": "",
+    "reframe_mode": "Tắt",
+    "reframe_max_zoom": "115",
+    "reframe_approved": "[]",
     "res": "3840x2160",
     "fps": "30",
     "gpu": True,
@@ -104,7 +107,7 @@ DEFAULTS = {
 class KhiemYoutube:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("KHIEM YOUTUBE V12.3 BETA | LOGO GUARD")
+        self.root.title("KHIEM YOUTUBE V12.3.1 BETA | AUTO REFRAME")
         self.root.geometry("1240x850")
         self.root.minsize(1000, 650)
         self.root.configure(bg=COLORS["bg"])
@@ -773,7 +776,7 @@ class KhiemYoutube:
 
         tk.Label(header, text="▣  KHIÊM YOUTUBE", bg=COLORS["bg"],
                  fg=COLORS["text"], font=("Segoe UI", 22, "bold")).pack(side="left")
-        tk.Label(header, text="  |  ULTRA AI STUDIO v12.3 BETA  |  LOGO GUARD", bg=COLORS["bg"],
+        tk.Label(header, text="  |  ULTRA AI STUDIO v12.3.1 BETA  |  AUTO REFRAME", bg=COLORS["bg"],
                  fg=COLORS["accent"], font=("Segoe UI", 14, "bold")).pack(side="left")
 
         self.balance_status = tk.StringVar(value="Chưa có kết quả")
@@ -1726,6 +1729,53 @@ class KhiemYoutube:
                   "Không xóa watermark, không đổi video gốc và không tác động interview.",
                   wraplength=800).grid(row=2, column=0, columnspan=3, sticky="w", pady=3)
 
+        reframe = ttk.LabelFrame(editor_body, text="AUTO REFRAME • CĂN KHUNG VIDEO (BETA)", padding=8)
+        reframe.grid(row=5, column=0, columnspan=2, sticky="ew", padx=5, pady=6)
+        reframe.columnconfigure(1, weight=1)
+        ttk.Label(reframe, text="Chế độ").grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Combobox(reframe, textvariable=self.vars["reframe_mode"],
+                     values=("Tắt", "Tự căn khung"), state="readonly", width=22).grid(
+                         row=0, column=1, sticky="w", padx=6, pady=3)
+        ttk.Label(reframe, text="Zoom tối đa (%)").grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Entry(reframe, textvariable=self.vars["reframe_max_zoom"], width=8).grid(
+            row=1, column=1, sticky="w", padx=6, pady=3)
+        saved_files = tk.StringVar()
+        def update_approved_count(*_):
+            try:
+                selected = json.loads(self.vars["reframe_approved"].get())
+                count = len(selected) if isinstance(selected, list) else 0
+            except (ValueError, TypeError):
+                count = 0
+            saved_files.set(f"{count} video được phép crop nhẹ")
+        def approve_reframe_sources():
+            files = filedialog.askopenfilenames(
+                title="Chọn video do bạn sở hữu hoặc được phép chỉnh khung",
+                filetypes=[("Video", "*.mp4 *.mov *.mkv *.webm *.avi *.m4v"), ("Tất cả", "*.*")])
+            if not files:
+                return
+            if not messagebox.askyesno("Quyền chỉnh sửa",
+                "Bạn xác nhận sở hữu hoặc có quyền crop các video vừa chọn? "
+                "Không dùng để che watermark của bên khác."):
+                return
+            try:
+                prior = json.loads(self.vars["reframe_approved"].get())
+                if not isinstance(prior, list):
+                    prior = []
+            except (ValueError, TypeError):
+                prior = []
+            self.vars["reframe_approved"].set(json.dumps(sorted({p for p in prior if isinstance(p, str)} | set(files)), ensure_ascii=False))
+        ttk.Label(reframe, textvariable=saved_files).grid(row=2, column=0, sticky="w", pady=3)
+        ttk.Button(reframe, text="Chọn video có quyền chỉnh sửa", command=approve_reframe_sources).grid(
+            row=2, column=1, sticky="w", padx=6, pady=3)
+        ttk.Button(reframe, text="Xóa danh sách", command=lambda: self.vars["reframe_approved"].set("[]")).grid(
+            row=2, column=2, sticky="w", pady=3)
+        self.vars["reframe_approved"].trace_add("write", update_approved_count)
+        update_approved_count()
+        ttk.Label(reframe, text="Fit toàn bộ hình và dùng nền mờ nếu khác tỷ lệ. Chỉ crop nhẹ file đã chọn; "
+                  "không tự che watermark, không sửa interview. Kiểm tra bố cục trong CapCut.",
+                  wraplength=820).grid(row=3, column=0, columnspan=3, sticky="w", pady=3)
+
+
 
     def build_export(self):
         self.log_panel = ttk.Frame(self.split, padding=(8, 4))
@@ -1905,7 +1955,7 @@ class KhiemYoutube:
         job = self.queue_selected()
         if not job or job["status"] == "running":
             return
-        for key in ("logo_mode", "logo_reference"):
+        for key in ("logo_mode", "logo_reference", "reframe_mode", "reframe_max_zoom", "reframe_approved"):
             self.vars[key].set(str(job["config"].get(key, DEFAULTS[key])))
         for key, value in job["config"].items():
             if key in self.vars:
@@ -2175,6 +2225,9 @@ class KhiemYoutube:
         from logo_guard_v123 import requires_reference, reference_digest
         if requires_reference(config):
             reference_digest(config)
+        from auto_reframe_v123 import enabled as reframe_enabled, max_zoom
+        if reframe_enabled(config):
+            max_zoom(config)
 
         if not config["effects"]:
             config["effects"] = ["Tĩnh"]
@@ -2241,7 +2294,7 @@ class KhiemYoutube:
         )
 
         self.log(
-            "=== KHIÊM YOUTUBE V12.3 LOGO GUARD BETA ==="
+            "=== KHIÊM YOUTUBE V12.3.1 AUTO REFRAME BETA ==="
         )
         self.log(
             "Chế độ: " + mode
@@ -2305,11 +2358,13 @@ class KhiemYoutube:
                     fingerprint_fields["_logo_reference_sha256"] = reference_digest(config)
                 else:
                     fingerprint_fields.pop("logo_reference", None)
-                fingerprint_fields["_logo_guard_version"] = "auto_corner_v2"
+                fingerprint_fields["_logo_guard_version"] = "auto_edges_faint_v3"
             else:
                 # Existing projects without the opt-in do not need to re-run CLIP.
                 fingerprint_fields.pop("logo_mode", None)
                 fingerprint_fields.pop("logo_reference", None)
+            for field in ("reframe_mode", "reframe_max_zoom", "reframe_approved"):
+                fingerprint_fields.pop(field, None)
             fingerprint_fields["_planner_version"] = "scan_all_balance_v15"
             fingerprint = hashlib.sha256(json.dumps(
                 [fingerprint_fields, source_manifest], ensure_ascii=False,

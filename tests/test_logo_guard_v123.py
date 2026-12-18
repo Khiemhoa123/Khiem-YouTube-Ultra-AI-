@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from logo_guard_v123 import (
     LogoGuard, ReferenceMatcher, _frames_from_pgm, choose_candidate,
@@ -52,6 +52,26 @@ def moving_frames(corner=None, seed=31):
             ar = np.asarray(im)
         frames.append(ar)
     return frames
+
+
+def translucent_frames(corner=None, alpha=.22, seed=10):
+    rng = np.random.default_rng(seed)
+    result = []
+    for _ in range(8):
+        background = Image.fromarray(rng.integers(25, 170, size=(15,24), dtype=np.uint8))
+        background = background.resize((480,270), Image.Resampling.BILINEAR)
+        if corner:
+            coords = {"dưới phải": (386,222), "trên trái": (8,7),
+                      "mép trên": (200,8), "mép dưới": (190,228)}
+            x,y = coords[corner]
+            mask = Image.new("L", background.size)
+            draw = ImageDraw.Draw(mask)
+            font = ImageFont.load_default(size=16)
+            draw.text((x,y), "ARCHIVE", font=font, fill=int(255*alpha))
+            draw.text((x+5,y+16), "footage", font=font, fill=int(255*alpha))
+            background = Image.composite(Image.new("L", background.size, 245), background, mask)
+        result.append(np.asarray(background))
+    return result
 
 
 class LogoGuardTests(unittest.TestCase):
@@ -119,6 +139,25 @@ class LogoGuardTests(unittest.TestCase):
             before = guard.probe.cache_info().hits
             self.assertTrue(guard.accepts(root / "plain.mp4", 0, 5))
             self.assertGreater(guard.probe.cache_info().hits, before)
+
+    def test_translucent_text_at_corners_and_edges(self):
+        for corner in ("dưới phải", "trên trái", "mép trên", "mép dưới"):
+            self.assertEqual(detect_persistent_overlay(translucent_frames(corner)), corner)
+        self.assertIsNone(detect_persistent_overlay(translucent_frames()))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
+    def test_translucent_encoded_video(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i, frame in enumerate(translucent_frames("dưới phải")):
+                Image.fromarray(frame).save(root / f"{i:02}.png")
+            source = root / "translucent.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", "2",
+                            "-i", str(root / "%02d.png"), "-c:v", "libx264",
+                            "-crf", "20", "-pix_fmt", "yuv420p", "-threads", "1", str(source)],
+                            check=True, capture_output=True)
+            guard = LogoGuard({"logo_mode": MODE_AUTO}, lambda _: None)
+            self.assertFalse(guard.accepts(source, 0, 4))
 
     def test_ranked_candidates_use_clean_alternative(self):
         class Guard:

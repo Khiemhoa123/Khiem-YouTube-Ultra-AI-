@@ -753,6 +753,9 @@ def render(c, parts, log, progress):
         ]
     )
 
+    from auto_reframe_v123 import enabled as reframe_enabled, settings as reframe_settings
+    framing_cache = {}
+
     fit = (
         f'scale={w}:{h}:'
         'force_original_aspect_ratio=decrease:'
@@ -776,7 +779,19 @@ def render(c, parts, log, progress):
                     else c['vz']
                 ) / 100
 
-                if c.get('background') == 'Nền mờ':
+                framing = None
+                if s['type'] == 'video' and reframe_enabled(c) and not s.get('interview_cutaway'):
+                    source = s['source']
+                    if source not in framing_cache:
+                        try:
+                            info = json.loads(run(['ffprobe','-v','error','-show_streams','-of','json',source]))
+                        except Exception:
+                            info = {}
+                        framing_cache[source] = reframe_settings(c, source, info)
+                    framing = framing_cache[source]
+                    if framing:
+                        z = framing['scale']
+                if (framing and framing['blur']) or c.get('background') == 'Nền mờ':
                     base = (
                         'split=2[bg][fg];'
                         f'[bg]scale={w}:{h}:'

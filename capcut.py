@@ -1,6 +1,7 @@
 """Editable draft writer based on the supplied dual-timeline schema."""
 import json,uuid,copy,time,os,subprocess,shutil
 from pathlib import Path
+from auto_reframe_v123 import settings as reframe_settings
 
 def uid(): return str(uuid.uuid4()).upper()
 def read(p): return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -24,6 +25,9 @@ def export(c,parts,log):
  log('Nơi lưu CapCut: '+str(root))
  if root.is_dir() and (root/'com.lveditor.draft').is_dir(): root=root/'com.lveditor.draft'
  if not root.is_dir(): raise ValueError('Chọn thư mục lưu dự án CapCut thực tế (com.lveditor.draft)')
+ if root.resolve().is_relative_to(sample.resolve()) or valid(root):
+  raise ValueError('Thư mục CapCut đang trỏ vào mẫu. Chọn nơi lưu dự án CapCut (com.lveditor.draft), không chọn template.')
+
  orig=d['materials']; templates={}; extras={m['id']:(k,m) for k,ls in orig.items() if isinstance(ls,list) for m in ls if isinstance(m,dict) and 'id' in m}
  for tr in d['tracks']:
   for s in tr['segments']:
@@ -32,15 +36,20 @@ def export(c,parts,log):
  zoom_template=templates['image'][1]['common_keyframes'][0]; mts={k:[] if isinstance(v,list) else copy.deepcopy(v) for k,v in orig.items()}; tracks={}
  for kind in ('video','audio'):
   tracks[kind]=copy.deepcopy(templates[kind][0]); tracks[kind].update(id=uid(),segments=[])
- now=int(time.time()*1e6); tid=uid(); pid=uid(); dest=root/(c['name']+'_'+pid[:8]); dt=dest/'Timelines'/tid; entries=[]; seen={}; probes={}
+ now=int(time.time()*1e6); tid=uid(); pid=uid(); dest=root/(c['name']+'_'+pid[:8]); dt=dest/'Timelines'/tid; entries=[]; seen={}; probes={}; reframe_counts={'fit':0,'blur':0,'zoom':0}
  def probe(path):
   if path not in probes:
    raw=subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',path],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)); probes[path]=json.loads(raw)
   return probes[path]
- def add(kind,path,start,end,source_start,effect='Tĩnh'):
+ def add(kind,path,start,end,source_start,effect='Tĩnh',interview=False):
   path=str(Path(path).resolve()).replace('\\','/'); length=end-start
   if length<=0:return
   _,s,m,k=templates[kind]; s=copy.deepcopy(s); m=copy.deepcopy(m); info=probe(path); streams=info['streams']; visual=next((v for v in streams if v['codec_type']=='video'),{}); width=visual.get('width',0); height=visual.get('height',0); full=10800000000 if kind=='image' else max(source_start+length,round(float(info['format'].get('duration',0))*1e6))
+  framing=reframe_settings(c,path,info,interview) if kind=='video' else None
+  if framing:
+   reframe_counts['fit']+=1
+   reframe_counts['blur']+=int(framing['blur'])
+   reframe_counts['zoom']+=int(framing['scale']>1.001)
   if (kind,path) not in seen:
    mid=uid(); m.update(id=mid,unique_id=uuid.uuid4().hex,path=path,duration=full)
    if kind!='audio': m.update(width=width,height=height,has_audio=any(v['codec_type']=='audio' for v in streams))
@@ -53,12 +62,14 @@ def export(c,parts,log):
    if old not in extras:continue
    ek,em=extras[old]; em=copy.deepcopy(em); em['id']=uid()
    if ek=='canvases':
-    if c.get('background')=='Nền mờ':em.update(type='canvas_blur',blur=min(1,max(0,float(c.get('blur',30))/80)))
+    if (framing and framing['blur']) or c.get('background')=='Nền mờ':em.update(type='canvas_blur',blur=min(1,max(0,float(c.get('blur',30))/80)))
     else:em.update(type='canvas_color',color={'Nền trắng':'#FFFFFF','Nền xám':'#808080','Nền xanh đen':'#101722'}.get(c.get('background'),'#000000'),blur=0)
    mts[ek].append(em); refs.append(em['id'])
   s.update(id=uid(),material_id=seen[(kind,path)],extra_material_refs=refs,common_keyframes=[],keyframe_refs=[],source_timerange={'start':source_start,'duration':length},target_timerange={'start':start,'duration':length},speed=1.,volume=1. if kind=='audio' else 0.)
   if kind!='audio':
-   z=float(c['iz'] if kind=='image' else c['vz'])/100; a,b=(1,z) if effect=='Zoom in' else (z,1) if effect=='Zoom out' else (1,1); a,b=(z,z) if kind=='video' else (a,b); s['clip']['scale']={'x':a,'y':a}
+   z=float(c['iz'] if kind=='image' else c['vz'])/100; a,b=(1,z) if effect=='Zoom in' else (z,1) if effect=='Zoom out' else (1,1); a,b=(z,z) if kind=='video' else (a,b)
+   if framing: a=b=framing['scale']
+   s['clip']['scale']={'x':a,'y':a}
    if a!=b:
     key=copy.deepcopy(zoom_template); key['id']=uid(); key['keyframe_list']=[]
     for frac in (0,.25,.5,.75,1):
@@ -75,7 +86,7 @@ def export(c,parts,log):
   if duration<=0: raise ValueError('Interview intro duration must be positive')
   end=round(duration*1e6)
   us=round(float(intro['source_start'])*1e6)
-  add('video',intro['source'],0,end,us,'Tĩnh')
+  add('video',intro['source'],0,end,us,'Tĩnh',interview=True)
   audio_dir=Path(c['out'])/'_interview_audio'
   audio_dir.mkdir(parents=True,exist_ok=True)
   audio_path=audio_dir/(Path(intro['source']).stem+'_'+str(round(float(intro['source_start'])*1000))+'_'+str(round(duration*1000))+'.wav')
@@ -114,10 +125,12 @@ def export(c,parts,log):
     stop=end
    if stop>start:
     add(clip['type'],clip['source'],start,stop,
-        round(float(clip['source_start'])*1e6),clip['effect'])
+        round(float(clip['source_start'])*1e6),clip['effect'],interview=bool(clip.get('interview_cutaway')))
   if clipped_frames:
    log(f"CapCut phan {p.get('number','')}: can chinh {clipped_frames} canh o cuoi phan theo voice, khong doi voice.")
 
+ if reframe_counts['fit']:
+  log(f"AUTO REFRAME: {reframe_counts['fit']} cảnh căn khung, {reframe_counts['blur']} cảnh nền mờ, {reframe_counts['zoom']} cảnh zoom nhẹ có quyền chỉnh sửa.")
  # Subtitles are optional and created in CapCut Pro after opening the draft.
  # Never import stale SRT files from previous exports.
  # Safe native fade transition. No overlap or time shifts, never on interview.
