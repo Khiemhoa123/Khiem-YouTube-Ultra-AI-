@@ -2,7 +2,8 @@
 
 All unapproved footage is fit without cutting the foreground. Modest centered
 cropping is permitted only for explicitly selected, authorized source files.
-No logo coordinates or watermark-removal filters are used.
+This module handles basic fit. Opt-in per-shot crop coordinates are handled
+separately by smart_reframe_v133; source media remains unchanged.
 """
 import json
 import math
@@ -11,11 +12,12 @@ from pathlib import Path
 
 MODE_OFF = "Tắt"
 MODE_FIT = "Tự căn khung"
-MODE_LIMIT = 115.0
+MODE_SMART = "Căn khung thông minh"
+MODE_LIMIT = 120.0
 
 
 def enabled(config):
-    return config.get("reframe_mode", MODE_OFF) == MODE_FIT
+    return config.get("reframe_mode", MODE_OFF) in (MODE_FIT, MODE_SMART)
 
 
 def source_key(path):
@@ -24,7 +26,8 @@ def source_key(path):
 
 def approved_files(config):
     try:
-        raw = json.loads(str(config.get("reframe_approved", "[]")))
+        key = "smart_reframe_approved" if config.get("reframe_mode") == MODE_SMART else "reframe_approved"
+        raw = json.loads(str(config.get(key, "[]")))
     except (TypeError, ValueError):
         return set()
     if not isinstance(raw, list):
@@ -36,9 +39,9 @@ def max_zoom(config):
     try:
         value = float(config.get("reframe_max_zoom", MODE_LIMIT))
     except (ValueError, TypeError):
-        raise ValueError("AUTO REFRAME: Giới hạn zoom từ 100 đến 115%.")
+        raise ValueError("AUTO REFRAME: Giới hạn zoom từ 100 đến 120%.")
     if not math.isfinite(value) or not 100 <= value <= MODE_LIMIT:
-        raise ValueError("AUTO REFRAME: Giới hạn zoom từ 100 đến 115%.")
+        raise ValueError("AUTO REFRAME: Giới hạn zoom từ 100 đến 120%.")
     return value / 100
 
 
@@ -87,7 +90,7 @@ def settings(config, source, info, interview=False):
     fill = max(ratio / target, target / ratio)
     limit = max_zoom(config)
     scale = 1.0
-    if allow_crop:
+    if allow_crop and config.get("reframe_mode") != MODE_SMART:
         # Only center-fill when the required increase is modest. Severe
         # aspect-ratio mismatch is kept fit with a soft background.
         scale = min(limit, fill) if fill <= limit + 1e-9 else 1.0
