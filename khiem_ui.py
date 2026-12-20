@@ -95,6 +95,7 @@ DEFAULTS = {
     "reframe_mode": "Tắt",
     "reframe_max_zoom": "115",
     "reframe_approved": "[]",
+    "smart_reframe_approved": "[]",
     "res": "3840x2160",
     "fps": "30",
     "gpu": True,
@@ -107,7 +108,7 @@ DEFAULTS = {
 class KhiemYoutube:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("KHIEM YOUTUBE V13.2 BETA | BLACK GUARD")
+        self.root.title("KHIEM YOUTUBE V13.3 BETA | SMART REFRAME")
         self.root.geometry("1240x850")
         self.root.minsize(1000, 650)
         self.root.configure(bg=COLORS["bg"])
@@ -850,7 +851,7 @@ class KhiemYoutube:
             btn=ttk.Button(actions,text=label,command=lambda m=mode:self.start_documentary(m))
             btn.grid(row=0,column=i,sticky="ew",padx=3)
             self.buttons.append(btn)
-        ttk.Label(tab,text="Kết quả có hậu tố _Documentary; không ghi đè chế độ dựng cũ. Xem thử chỉ quét các phần trong 60 giây voice đầu, không intro.",
+        ttk.Label(tab,text="Kết quả có hậu tố _Documentary; không ghi đè chế độ dựng cũ. Xem thử chỉ quét 60 giây đầu, không intro. Căn khung thông minh dùng thiết lập và danh sách quyền ở Tab 01.",
                   wraplength=780).grid(row=10,column=0,columnspan=2,sticky="w",pady=8)
 
     def start_documentary(self, mode):
@@ -865,7 +866,7 @@ class KhiemYoutube:
                  smart_timeline="1", min_video_percent=self.doc_min.get(),
                  target_video_percent=self.doc_goal.get(), res=self.doc_resolution.get(),
                  fps="30",ai=True,align=True,iz="105",vz="100",
-                 reframe_mode="Tự căn khung",reframe_approved="[]",
+                 reframe_mode=("Căn khung thông minh" if c.get("reframe_mode")=="Căn khung thông minh" else "Tự căn khung"),
                  background="Nền mờ",transition="Không",
                  effects=["Zoom in","Zoom out","Tĩnh"],
                  interview_enabled=bool(self.doc_intro.get() and c.get("interview_enabled")))
@@ -1788,8 +1789,7 @@ class KhiemYoutube:
                     widget.grid_remove()
         self.vars["logo_mode"].trace_add("write", update_logo_controls)
         update_logo_controls()
-        ttk.Label(logo, text="Tự dò logo góc: không cần ảnh mẫu, lọc khi Kiểm tra dữ liệu. "
-                  "Không xóa watermark, không đổi video gốc và không tác động interview.",
+        ttk.Label(logo, text="Tự dò logo góc: lọc cảnh khi kiểm tra tư liệu. Để ưu tiên giữ video và căn khung video có quyền, chọn Căn khung thông minh bên dưới.",
                   wraplength=800).grid(row=2, column=0, columnspan=3, sticky="w", pady=3)
 
         reframe = ttk.LabelFrame(editor_body, text="AUTO REFRAME • CĂN KHUNG VIDEO (BETA)", padding=8)
@@ -1797,45 +1797,51 @@ class KhiemYoutube:
         reframe.columnconfigure(1, weight=1)
         ttk.Label(reframe, text="Chế độ").grid(row=0, column=0, sticky="w", pady=3)
         ttk.Combobox(reframe, textvariable=self.vars["reframe_mode"],
-                     values=("Tắt", "Tự căn khung"), state="readonly", width=22).grid(
+                     values=("Tắt", "Tự căn khung", "Căn khung thông minh"), state="readonly", width=26).grid(
                          row=0, column=1, sticky="w", padx=6, pady=3)
         ttk.Label(reframe, text="Zoom tối đa (%)").grid(row=1, column=0, sticky="w", pady=3)
         ttk.Entry(reframe, textvariable=self.vars["reframe_max_zoom"], width=8).grid(
             row=1, column=1, sticky="w", padx=6, pady=3)
         saved_files = tk.StringVar()
+        def approval_key():
+            return "smart_reframe_approved" if self.vars["reframe_mode"].get()=="Căn khung thông minh" else "reframe_approved"
         def update_approved_count(*_):
             try:
-                selected = json.loads(self.vars["reframe_approved"].get())
+                selected = json.loads(self.vars[approval_key()].get())
                 count = len(selected) if isinstance(selected, list) else 0
             except (ValueError, TypeError):
                 count = 0
-            saved_files.set(f"{count} video được phép crop nhẹ")
+            saved_files.set(f"{count} video đã xác nhận quyền")
         def approve_reframe_sources():
             files = filedialog.askopenfilenames(
                 title="Chọn video do bạn sở hữu hoặc được phép chỉnh khung",
                 filetypes=[("Video", "*.mp4 *.mov *.mkv *.webm *.avi *.m4v"), ("Tất cả", "*.*")])
             if not files:
                 return
-            if not messagebox.askyesno("Quyền chỉnh sửa",
-                "Bạn xác nhận sở hữu hoặc có quyền crop các video vừa chọn? "
-                "Không dùng để che watermark của bên khác."):
+            smart = approval_key()=="smart_reframe_approved"
+            question = ("Bạn xác nhận sở hữu hoặc được phép chỉnh khung và thay đổi đồ họa/logo ở mép của các video này? "
+                        "Không chọn nguồn có watermark/ghi công bắt buộc phải giữ." if smart else
+                        "Bạn xác nhận sở hữu hoặc có quyền crop các video vừa chọn?")
+            if not messagebox.askyesno("Quyền chỉnh sửa",question):
                 return
             try:
-                prior = json.loads(self.vars["reframe_approved"].get())
+                prior = json.loads(self.vars[approval_key()].get())
                 if not isinstance(prior, list):
                     prior = []
             except (ValueError, TypeError):
                 prior = []
-            self.vars["reframe_approved"].set(json.dumps(sorted({p for p in prior if isinstance(p, str)} | set(files)), ensure_ascii=False))
+            self.vars[approval_key()].set(json.dumps(sorted({p for p in prior if isinstance(p, str)} | set(files)), ensure_ascii=False))
         ttk.Label(reframe, textvariable=saved_files).grid(row=2, column=0, sticky="w", pady=3)
         ttk.Button(reframe, text="Chọn video có quyền chỉnh sửa", command=approve_reframe_sources).grid(
             row=2, column=1, sticky="w", padx=6, pady=3)
-        ttk.Button(reframe, text="Xóa danh sách", command=lambda: self.vars["reframe_approved"].set("[]")).grid(
+        ttk.Button(reframe, text="Xóa danh sách", command=lambda: self.vars[approval_key()].set("[]")).grid(
             row=2, column=2, sticky="w", pady=3)
         self.vars["reframe_approved"].trace_add("write", update_approved_count)
+        self.vars["smart_reframe_approved"].trace_add("write", update_approved_count)
+        self.vars["reframe_mode"].trace_add("write", update_approved_count)
         update_approved_count()
-        ttk.Label(reframe, text="Fit toàn bộ hình và dùng nền mờ nếu khác tỷ lệ. Chỉ crop nhẹ file đã chọn; "
-                  "không tự che watermark, không sửa interview. Kiểm tra bố cục trong CapCut.",
+        ttk.Label(reframe, text="Căn khung thông minh: video có quyền được thử zoom và dịch khung tối đa 120%; "
+                  "không ép crop nếu không an toàn. Không chỉnh interview. Giữ video gốc.",
                   wraplength=820).grid(row=3, column=0, columnspan=3, sticky="w", pady=3)
 
 
@@ -2018,7 +2024,7 @@ class KhiemYoutube:
         job = self.queue_selected()
         if not job or job["status"] == "running":
             return
-        for key in ("logo_mode", "logo_reference", "reframe_mode", "reframe_max_zoom", "reframe_approved"):
+        for key in ("logo_mode", "logo_reference", "reframe_mode", "reframe_max_zoom", "reframe_approved", "smart_reframe_approved"):
             self.vars[key].set(str(job["config"].get(key, DEFAULTS[key])))
         for key, value in job["config"].items():
             if key in self.vars:
@@ -2361,7 +2367,7 @@ class KhiemYoutube:
         )
 
         self.log(
-            "=== KHIÊM YOUTUBE V13.2 BLACK GUARD & QUICK PREVIEW BETA ==="
+            "=== KHIÊM YOUTUBE V13.3 SMART AUTO REFRAME BETA ==="
         )
         self.log(
             "Chế độ: " + mode
@@ -2400,7 +2406,7 @@ class KhiemYoutube:
         try:
             if config.get("_preview_seconds"):
                 logger("PREVIEW NHANH: giới hạn 60 giây trước khi quét tư liệu, không dùng cache toàn video.")
-                config["name"] += "_BlackGuard_Preview60s"
+                config["name"] += "_SmartReframe_Preview60s"
                 parts = engine.plan(config, logger)
             else:
                 # Sử dụng thuật toán V6.8.
@@ -2435,9 +2441,10 @@ class KhiemYoutube:
                     # Existing projects without the opt-in do not need to re-run CLIP.
                     fingerprint_fields.pop("logo_mode", None)
                     fingerprint_fields.pop("logo_reference", None)
-                for field in ("reframe_mode", "reframe_max_zoom", "reframe_approved"):
-                    fingerprint_fields.pop(field, None)
-                fingerprint_fields["_planner_version"] = "documentary_v13_blackguard_v2" if config.get("documentary_mode") else "scan_all_balance_v15"
+                if config.get("reframe_mode") != "Căn khung thông minh":
+                    for field in ("reframe_mode", "reframe_max_zoom", "reframe_approved", "smart_reframe_approved"):
+                        fingerprint_fields.pop(field, None)
+                fingerprint_fields["_planner_version"] = "documentary_v13_smartreframe_v3" if config.get("documentary_mode") else "scan_all_balance_v15_smartreframe_v3"
                 fingerprint = hashlib.sha256(json.dumps(
                     [fingerprint_fields, source_manifest], ensure_ascii=False,
                     sort_keys=True, default=str
@@ -2515,9 +2522,9 @@ class KhiemYoutube:
             if config.get("documentary_mode") and mode in ("render","capcut","preview"):
                 from documentary_v13 import materialize
                 if mode == "render":
-                    config["name"] += "_BlackGuard_SmoothZoom"
+                    config["name"] += "_SmartReframe_SmoothZoom"
                 elif mode == "capcut":
-                    config["name"] += "_BlackGuard"
+                    config["name"] += "_SmartReframe"
                 logger("DOCUMENTARY: tạo bố cục ảnh từ nội dung timeline.")
                 parts = materialize(config, parts, logger)
                 validate_timeline(parts, config, logger)
