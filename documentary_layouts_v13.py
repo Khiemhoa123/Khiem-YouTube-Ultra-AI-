@@ -56,7 +56,7 @@ def assign_layouts(config, parts, log=lambda _:None):
     photo_count=0
     for part in result:
         for clip in part["clips"]:
-            if clip.get("type")!="image":
+            if clip.get("type")!="image" or clip.get("guard_prepared"):
                 continue
             if clip.get("documentary_layout") not in ALL_LAYOUTS:
                 # Legacy or externally supplied picture: still safe to assign.
