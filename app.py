@@ -843,10 +843,12 @@ def render(c, parts, log, progress):
                     color = {"Nền trắng":"white", "Nền xám":"gray", "Nền xanh đen":"0x101722"}.get(c.get("background"), "black")
                     base = fit.replace(":(oh-ih)/2,", ":(oh-ih)/2:color=" + color + ",")
 
-                if s['type'] == 'image':
-                    if s.get('original_source') and s.get('documentary_layout'):
-                        base = fit
-                        z = min(1.055,z)
+                if s['type'] == 'image' and c.get('documentary_mode'):
+                    from documentary_motion_v13 import zoom_range, filtergraph
+                    a,b = zoom_range(s['effect'],nf/fps,min(1.055,z))
+                    vf = filtergraph(w,h,a,b,nf)
+                    inp = ['-loop','1','-framerate',str(fps),'-i',s['source']]
+                elif s['type'] == 'image':
                     e = s['effect']
                     frac = f'on/{max(1, nf - 1)}'
                     ease = (
