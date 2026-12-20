@@ -107,7 +107,7 @@ DEFAULTS = {
 class KhiemYoutube:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("KHIEM YOUTUBE V13.1 BETA | AI DOCUMENTARY")
+        self.root.title("KHIEM YOUTUBE V13.2 BETA | BLACK GUARD")
         self.root.geometry("1240x850")
         self.root.minsize(1000, 650)
         self.root.configure(bg=COLORS["bg"])
@@ -850,14 +850,14 @@ class KhiemYoutube:
             btn=ttk.Button(actions,text=label,command=lambda m=mode:self.start_documentary(m))
             btn.grid(row=0,column=i,sticky="ew",padx=3)
             self.buttons.append(btn)
-        ttk.Label(tab,text="Kết quả có hậu tố _Documentary; không ghi đè chế độ dựng cũ. Xem thử tối đa 60 giây voice, không intro.",
+        ttk.Label(tab,text="Kết quả có hậu tố _Documentary; không ghi đè chế độ dựng cũ. Xem thử chỉ quét các phần trong 60 giây voice đầu, không intro.",
                   wraplength=780).grid(row=10,column=0,columnspan=2,sticky="w",pady=8)
 
     def start_documentary(self, mode):
         if self.busy:
             return
         c=self.get_config()
-        if self.doc_intro.get() and not c.get("interview_enabled"):
+        if mode != "preview" and self.doc_intro.get() and not c.get("interview_enabled"):
             messagebox.showinfo("Interview","Bật và cấu hình Interview trong Tab 01 trước, hoặc bỏ chọn intro.")
             return
         c.update(documentary_mode=True,documentary_style=self.doc_style.get(),
@@ -2247,10 +2247,12 @@ class KhiemYoutube:
             "out"
         ]
 
-        if config.get("project_folder"):
+        if config.get("project_folder") and not config.get("_preview_seconds"):
             from auto_project_v11 import discover
-            discover(config["project_folder"], config.get("interview_file"))
+            discover(config["project_folder"], config.get("interview_file"), allow_partial=bool(config.get("documentary_mode")))
         for key in required:
+            if config.get("documentary_mode") and key in ("images","videos"):
+                Path(config[key]).mkdir(parents=True,exist_ok=True)
             if not Path(config[key]).is_dir():
                 raise ValueError(
                     "Thư mục không hợp lệ: " + key
@@ -2316,6 +2318,8 @@ class KhiemYoutube:
             return
 
         config = config_override if config_override is not None else self.get_config()
+        if mode == "preview" and config.get("documentary_mode"):
+            config = dict(config, _preview_seconds=60, interview_enabled=False)
 
         try:
             self.validate(config)
@@ -2357,7 +2361,7 @@ class KhiemYoutube:
         )
 
         self.log(
-            "=== KHIÊM YOUTUBE V13.1 VISUAL VARIETY BETA ==="
+            "=== KHIÊM YOUTUBE V13.2 BLACK GUARD & QUICK PREVIEW BETA ==="
         )
         self.log(
             "Chế độ: " + mode
@@ -2394,74 +2398,79 @@ class KhiemYoutube:
                 pass
 
         try:
-            # Sử dụng thuật toán V6.8.
-            # Reuse a verified timeline when source files and editing settings
-            # have not changed. The export mode is deliberately excluded.
-            import hashlib
-            fingerprint_fields = {
-                key: value for key, value in config.items()
-                if key not in ("draft_root", "sample", "interview_folder",
-                               "interview_enabled", "interview_max_seconds", "documentary_variety")
-                and not key.startswith("_")
-            }
-            logger("CACHE: Kiểm tra thay đổi các file nguồn.")
-            source_manifest = []
-            for field in ("voice", "txt", "images", "videos"):
-                folder = Path(str(config.get(field, "")))
-                if folder.is_dir():
-                    for item in sorted(folder.rglob("*")):
-                        if item.is_file():
-                            stat = item.stat()
-                            source_manifest.append((str(item.relative_to(folder)),
-                                                    field, stat.st_size, stat.st_mtime_ns))
-            # Invalidate old timelines once after script-first planner upgrade.
-            from logo_guard_v123 import enabled as logo_enabled, requires_reference, reference_digest
-            if logo_enabled(config):
-                if requires_reference(config):
-                    fingerprint_fields["_logo_reference_sha256"] = reference_digest(config)
-                else:
-                    fingerprint_fields.pop("logo_reference", None)
-                fingerprint_fields["_logo_guard_version"] = "auto_edges_faint_v3"
-            else:
-                # Existing projects without the opt-in do not need to re-run CLIP.
-                fingerprint_fields.pop("logo_mode", None)
-                fingerprint_fields.pop("logo_reference", None)
-            for field in ("reframe_mode", "reframe_max_zoom", "reframe_approved"):
-                fingerprint_fields.pop(field, None)
-            fingerprint_fields["_planner_version"] = "documentary_v13_beta1" if config.get("documentary_mode") else "scan_all_balance_v15"
-            fingerprint = hashlib.sha256(json.dumps(
-                [fingerprint_fields, source_manifest], ensure_ascii=False,
-                sort_keys=True, default=str
-            ).encode("utf-8")).hexdigest()
-            cache_path = Path(config["out"]) / (config["name"] + ".timeline_cache.json")
-            parts = None
-            if cache_path.is_file() and not (mode == "check" and self.force_recheck):
-                try:
-                    cached = json.loads(cache_path.read_text(encoding="utf-8"))
-                    if cached.get("fingerprint") == fingerprint:
-                        parts = cached.get("parts")
-                        if not isinstance(parts, list) or not parts:
-                            parts = None
-                        else:
-                            logger("TURBO CACHE: Sử dụng timeline đã phân tích, bỏ qua CLIP và Whisper.")
-                except (OSError, ValueError, TypeError):
-                    parts = None
-            if mode == "check" and self.force_recheck:
-                logger("KIỂM TRA LẠI: Bỏ qua timeline cache, phân tích lại tư liệu.")
-            if parts is None:
-                logger("TIMELINE: Bắt đầu phân tích Voice, TXT và lựa chọn tư liệu.")
+            if config.get("_preview_seconds"):
+                logger("PREVIEW NHANH: giới hạn 60 giây trước khi quét tư liệu, không dùng cache toàn video.")
+                config["name"] += "_BlackGuard_Preview60s"
                 parts = engine.plan(config, logger)
-                if mode == "check" and self.check_cancel.is_set():
-                    raise _CheckCancelled("Đã dừng kiểm tra theo yêu cầu.")
-                logger("TIMELINE: Hoàn thành lập timeline.")
-                try:
-                    cache_path.parent.mkdir(parents=True, exist_ok=True)
-                    cache_path.write_text(json.dumps(
-                        {"fingerprint": fingerprint, "parts": parts},
-                        ensure_ascii=False
-                    ), encoding="utf-8")
-                except OSError as cache_error:
-                    logger("Không lưu được timeline cache: " + str(cache_error))
+            else:
+                # Sử dụng thuật toán V6.8.
+                # Reuse a verified timeline when source files and editing settings
+                # have not changed. The export mode is deliberately excluded.
+                import hashlib
+                fingerprint_fields = {
+                    key: value for key, value in config.items()
+                    if key not in ("draft_root", "sample", "interview_folder",
+                                   "interview_enabled", "interview_max_seconds", "documentary_variety")
+                    and not key.startswith("_")
+                }
+                logger("CACHE: Kiểm tra thay đổi các file nguồn.")
+                source_manifest = []
+                for field in ("voice", "txt", "images", "videos"):
+                    folder = Path(str(config.get(field, "")))
+                    if folder.is_dir():
+                        for item in sorted(folder.rglob("*")):
+                            if item.is_file():
+                                stat = item.stat()
+                                source_manifest.append((str(item.relative_to(folder)),
+                                                        field, stat.st_size, stat.st_mtime_ns))
+                # Invalidate old timelines once after script-first planner upgrade.
+                from logo_guard_v123 import enabled as logo_enabled, requires_reference, reference_digest
+                if logo_enabled(config):
+                    if requires_reference(config):
+                        fingerprint_fields["_logo_reference_sha256"] = reference_digest(config)
+                    else:
+                        fingerprint_fields.pop("logo_reference", None)
+                    fingerprint_fields["_logo_guard_version"] = "auto_edges_faint_v3"
+                else:
+                    # Existing projects without the opt-in do not need to re-run CLIP.
+                    fingerprint_fields.pop("logo_mode", None)
+                    fingerprint_fields.pop("logo_reference", None)
+                for field in ("reframe_mode", "reframe_max_zoom", "reframe_approved"):
+                    fingerprint_fields.pop(field, None)
+                fingerprint_fields["_planner_version"] = "documentary_v13_blackguard_v2" if config.get("documentary_mode") else "scan_all_balance_v15"
+                fingerprint = hashlib.sha256(json.dumps(
+                    [fingerprint_fields, source_manifest], ensure_ascii=False,
+                    sort_keys=True, default=str
+                ).encode("utf-8")).hexdigest()
+                cache_path = Path(config["out"]) / (config["name"] + ".timeline_cache.json")
+                parts = None
+                if cache_path.is_file() and not (mode == "check" and self.force_recheck):
+                    try:
+                        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                        if cached.get("fingerprint") == fingerprint:
+                            parts = cached.get("parts")
+                            if not isinstance(parts, list) or not parts:
+                                parts = None
+                            else:
+                                logger("TURBO CACHE: Sử dụng timeline đã phân tích, bỏ qua CLIP và Whisper.")
+                    except (OSError, ValueError, TypeError):
+                        parts = None
+                if mode == "check" and self.force_recheck:
+                    logger("KIỂM TRA LẠI: Bỏ qua timeline cache, phân tích lại tư liệu.")
+                if parts is None:
+                    logger("TIMELINE: Bắt đầu phân tích Voice, TXT và lựa chọn tư liệu.")
+                    parts = engine.plan(config, logger)
+                    if mode == "check" and self.check_cancel.is_set():
+                        raise _CheckCancelled("Đã dừng kiểm tra theo yêu cầu.")
+                    logger("TIMELINE: Hoàn thành lập timeline.")
+                    try:
+                        cache_path.parent.mkdir(parents=True, exist_ok=True)
+                        cache_path.write_text(json.dumps(
+                            {"fingerprint": fingerprint, "parts": parts},
+                            ensure_ascii=False
+                        ), encoding="utf-8")
+                    except OSError as cache_error:
+                        logger("Không lưu được timeline cache: " + str(cache_error))
 
             if config.get("documentary_mode"):
                 from documentary_layouts_v13 import assign_layouts
@@ -2504,14 +2513,11 @@ class KhiemYoutube:
                     raise RuntimeError("Interview bắt buộc: lỗi chèn cảnh Number. " + str(cutaway_error)) from cutaway_error
 
             if config.get("documentary_mode") and mode in ("render","capcut","preview"):
-                from documentary_v13 import materialize, preview
-                if mode == "preview":
-                    parts = preview(config, parts, logger)
-                    config["name"] += "_VisualVariety_SmoothZoom_Preview60s"
-                elif mode == "render":
-                    config["name"] += "_VisualVariety_SmoothZoom"
+                from documentary_v13 import materialize
+                if mode == "render":
+                    config["name"] += "_BlackGuard_SmoothZoom"
                 elif mode == "capcut":
-                    config["name"] += "_VisualVariety"
+                    config["name"] += "_BlackGuard"
                 logger("DOCUMENTARY: tạo bố cục ảnh từ nội dung timeline.")
                 parts = materialize(config, parts, logger)
                 validate_timeline(parts, config, logger)
