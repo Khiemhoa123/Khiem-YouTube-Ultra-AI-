@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter
 
-VERSION = "v13.0-beta1"
+VERSION = "v13.0.1-large-frame"
 PALETTES = {
     "Sports": ("#101b29", "#e7b658", "#e9eef4"),
     "Hollywood": ("#281923", "#ddbc8c", "#f5e8d4"),
@@ -219,7 +219,7 @@ def compose(source, destination, layout, title, style, size):
     u=max(1,round(h/1080*12))
     if layout in ("event","rank","stat","profile") and title:
         # large high-contrast title, safe margins, full-fit image on right
-        x=int(w*.10); y=int(h*.20); textw=int(w*.36)
+        x=int(w*.06); y=int(h*.20); textw=int(w*.40)
         d.rectangle((x,y,x+int(w*.07),y+u),fill=accent)
         font_size=int(h*(.10 if layout=="event" else .075))
         while font_size>int(h*.032):
@@ -237,23 +237,37 @@ def compose(source, destination, layout, title, style, size):
             else: line=test
         if line: lines.append(line)
         d.multiline_text((x,int(h*.40)),"\n".join(lines),font=font, fill=ink, spacing=u)
-        _matte(canvas,im,(w*.49,h*.12,w*.43,h*.76),u,accent)
+        _matte(canvas,im,(w*.49,h*.055,w*.48,h*.89),max(1,u//2),accent)
     elif layout=="album":
-        # Blank archival backing cards, no invented second photograph.
-        for dx,dy in ((-.032,.034),(.028,-.025)):
-            d.rounded_rectangle((int(w*(.20+dx)),int(h*(.13+dy)),int(w*(.80+dx)),int(h*(.87+dy))),radius=u,fill="#baab93")
-        _matte(canvas,im,(w*.17,h*.11,w*.66,h*.78),u*2,ink)
+        # Edge-to-edge design with a large foreground. Decorative backing
+        # cards follow the real photograph instead of taking up its space.
+        blurred=ImageOps.fit(im,(w,h)).filter(ImageFilter.GaussianBlur(max(5,h//24)))
+        canvas=Image.blend(blurred,canvas,.87)
+        d=ImageDraw.Draw(canvas)
+        border=max(1,u)
+        fitted=_fit(im,w*.91-2*border,h*.90-2*border)
+        ax=(w-fitted.width)//2; ay=(h-fitted.height)//2
+        for dx,dy in ((-u,u),(u,-u)):
+            d.rounded_rectangle((ax-border+dx,ay-border+dy,ax+fitted.width+border+dx,ay+fitted.height+border+dy),radius=max(1,u//2),fill="#baab93")
+        _matte(canvas,im,(w*.045,h*.05,w*.91,h*.90),border,ink)
     elif layout=="film":
-        d.rectangle((w*.11,h*.075,w*.89,h*.925),fill="#121517")
-        for x in range(int(w*.14),int(w*.89),max(1,int(w*.064))):
-            d.rounded_rectangle((x,int(h*.095),x+int(w*.035),int(h*.128)),radius=u//2,fill=accent)
-            d.rounded_rectangle((x,int(h*.872),x+int(w*.035),int(h*.905)),radius=u//2,fill=accent)
-        _matte(canvas,im,(w*.16,h*.16,w*.68,h*.68),u,ink)
+        # Film strip spans the entire 16:9 frame. Thin perforated rails,
+        # not a small box within a box. The full source photo stays visible.
+        blurred=ImageOps.fit(im,(w,h)).filter(ImageFilter.GaussianBlur(max(5,h//23)))
+        canvas=Image.blend(blurred,Image.new("RGB",(w,h),"#121517"),.89)
+        d=ImageDraw.Draw(canvas)
+        d.rectangle((0,0,w,int(h*.061)),fill="#121517")
+        d.rectangle((0,int(h*.939),w,h),fill="#121517")
+        for x in range(int(w*.035),int(w*.95),max(1,int(w*.067))):
+            d.rounded_rectangle((x,int(h*.029),min(int(w*.968),x+int(w*.035)),int(h*.049)),radius=max(1,u//3),fill=accent)
+            d.rounded_rectangle((x,int(h*.951),min(int(w*.968),x+int(w*.035)),int(h*.971)),radius=max(1,u//3),fill=accent)
+        _matte(canvas,im,(w*.035,h*.065,w*.93,h*.87),max(1,u//2),ink)
     else:
-        # Soft backdrop generated from current source, foreground fully fit.
+        # Full-size archival foreground: make 16:9 and landscape photos
+        # fill the frame safely; portrait images keep their whole height.
         blurred=ImageOps.fit(im,(w,h)).filter(ImageFilter.GaussianBlur(max(5,h//28)))
         canvas=Image.blend(blurred,canvas,.78)
-        _matte(canvas,im,(w*.10,h*.10,w*.80,h*.80),u,ink)
+        _matte(canvas,im,(w*.025,h*.03,w*.95,h*.94),max(1,u//2),ink)
     destination=Path(destination)
     destination.parent.mkdir(parents=True,exist_ok=True)
     tmp=destination.with_suffix(".tmp.png")
