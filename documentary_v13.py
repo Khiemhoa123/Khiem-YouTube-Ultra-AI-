@@ -142,25 +142,69 @@ def beat_at(beats, pos):
     return next((b for b in beats if b["start"]<=pos<b["end"]),beats[-1])
 
 
-def choose_option(options, beat, video_frames, pos, target, min_video, goal_video):
-    """Use the existing CLIP + label scores with soft editorial preferences.
-    Minimum is a reservation preference, not a fixed sequence or spacing.
-    """
+def choose_option(options, beat, video_frames, pos, target, min_video, goal_video,
+                  image_streak=0, remaining_video_capacity=None):
+    """Balance actual timeline seconds BEFORE comparing editorial scores.
+    Target is a genuine pacing goal, not a small CLIP bonus. All options have
+    already passed source validation. Never force nonexistent footage."""
     intent=beat["intent"]
+    videos=[o for o in options if o[0]=="video"]
+    images=[o for o in options if o[0]=="image"]
+    if not videos or not images:
+        return max(options,key=lambda o:o[2][0])
+    video=max(videos,key=lambda o:o[2][0])
+    image=max(images,key=lambda o:o[2][0])
+    vn,an=video[1],image[1]
+    if goal_video<=0 and min_video<=0:
+        return image
     need=max(0,math.ceil(min_video*target)-video_frames)
     remaining=target-pos
+    # Don't consume the last opportunity to meet the minimum.
+    if need>0 and (remaining-an<need or
+                   video_frames < min_video*(pos+an)-1e-8):
+        return video
+    # Use scarce remaining footage rather than leaving it unused late.
+    wanted=max(0,math.ceil(goal_video*target)-video_frames)
+    if wanted>0 and remaining_video_capacity is not None and remaining_video_capacity<=wanted+vn:
+        return video
+    # Prevent long runs of still photos when valid footage exists.
+    if image_streak>=3:
+        return video
+    # Compare projected ratios at the end of each candidate's actual duration.
+    # The semantic scores decide only close calls, not whether video vanishes.
+    video_ratio=(video_frames+vn)/max(1,pos+vn)
+    image_ratio=video_frames/max(1,pos+an)
+    dv=abs(video_ratio-goal_video); da=abs(image_ratio-goal_video)
+    if abs(dv-da)>.035:
+        return video if dv<da else image
     def weight(option):
         kind,nf,item=option
         score=float(item[0])
         if kind=="video":
-            score += 1.35 if intent=="action" else 0.0
-            score += .45 if video_frames/max(1,pos)<goal_video else 0
-            if need and remaining-nf<need:
-                score+=6
+            score+=1.35 if intent=="action" else .0
         else:
-            score += 3.8 if intent in ("rank","event","stat") else 2.7 if intent=="memory" else .2
+            score+=3.8 if intent in ("rank","event","stat") else 2.7 if intent=="memory" else .2
         return score
-    return max(options,key=weight)
+    return max((video,image),key=weight)
+
+
+def available_starts(gaps, preferred, rich=False):
+    """Keep the existing best-gap samples first, then try other free windows.
+    Only starts whose entire duration fits an unused gap are provided."""
+    ordered=sorted(gaps,key=lambda g:g[1]-g[0],reverse=True)
+    if not ordered:
+        return []
+    best=ordered[0]
+    first=sorted({best[0],(best[0]+best[1])/2,best[1]},
+                 key=lambda x:(abs(x-preferred),x))
+    extra=[]
+    if rich:
+        for left,right in ordered:
+            if (left,right)!=best:
+                extra.extend((left,(left+right)/2,right))
+            if right-left>1.0:
+                extra.extend((left+(right-left)*.25,left+(right-left)*.75))
+    return list(dict.fromkeys([preferred,*first,*extra]))
 
 
 def describe_image(beat, source, last_layout=""):
