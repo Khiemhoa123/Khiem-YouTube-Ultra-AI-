@@ -133,15 +133,25 @@ def plan(c, log):
     from documentary_v13 import enabled as doc_enabled, build_beats, beat_at, choose_option, describe_image
     documentary = doc_enabled(c)
     shared = None
+    preview_limit = c.get('_preview_seconds') if documentary else None
+    if documentary:
+        from documentary_guard_v13 import Guard, scoped_inputs, fallback_card
+        black_guard = Guard(log)
     if c.get('project_folder'):
         from auto_project_v11 import discover
-        shared = discover(c['project_folder'], c.get('interview_file'))
+        shared = discover(c['project_folder'], c.get('interview_file'), scan_media=not preview_limit, allow_partial=bool(documentary))
         voices, scripts = shared['voice'], shared['txt']
-        log('AUTO PROJECT: %d voice, %d TXT, %d ảnh, %d video; không sao chép file.' %
-            (len(voices), len(scripts), len(shared['images']), len(shared['videos'])))
+        if preview_limit:
+            log('AUTO PROJECT: xác định thứ tự Voice/TXT; chưa quét thư mục ảnh/video.')
+        else:
+            log('AUTO PROJECT: %d voice, %d TXT, %d ảnh, %d video; không sao chép file.' %
+                (len(voices), len(scripts), len(shared['images']), len(shared['videos'])))
     else:
         voices = indexed(c['voice'], A)
         scripts = indexed(c['txt'], {'.txt'})
+    if preview_limit:
+        voices, scripts = scoped_inputs(voices, scripts, preview_limit, duration_cached, c)
+        log(f"PREVIEW: chỉ phân tích tối đa {preview_limit}s voice, {len(voices)} phần liên quan; bỏ qua các phần còn lại.")
     from smart_script_first_v12 import prepare as prepare_story, score_media, query_at
     story = prepare_story(scripts, log)
     from logo_guard_v123 import enabled as logo_enabled, LogoGuard, choose_candidate
@@ -228,7 +238,14 @@ def plan(c, log):
                 aliases = ('03 - Hinh Anh', 'ảnh') if kind == 'image' else ('04 - Video', 'video')
                 media_roots = [project_base / name for name in aliases
                                if (project_base / name).is_dir()]
-                candidates = shared[kind + 's']
+                if preview_limit:
+                    candidates = [src for media_root in media_roots
+                                  for section in media_root.iterdir()
+                                  if section.is_dir() and number(section) == n
+                                  for src in section.rglob('*')
+                                  if src.is_file() and src.suffix.lower() in ext]
+                else:
+                    candidates = shared[kind + 's']
                 def section_owner(src):
                     resolved = src.resolve()
                     for media_root in media_roots:
@@ -313,7 +330,7 @@ def plan(c, log):
                     f'{total_video:.2f}s'
                 )
 
-        if not pools['image'] and not pools['video']:
+        if not documentary and not pools['image'] and not pools['video']:
             raise ValueError(f'FOLDER LOCK: Phần {n} không có tư liệu trong thư mục riêng. Không lấy chéo.')
         if shared is not None:
             log(f'AUTO PROJECT: Phần {n} chỉ sử dụng ảnh/video trong thư mục số {n}.')
@@ -355,6 +372,8 @@ def plan(c, log):
 
                 if kind == 'image':
                     if h in used:
+                        continue
+                    if documentary and not black_guard.image_ok(src):
                         continue
 
                     if not v81_image_allowed(
@@ -487,7 +506,7 @@ def plan(c, log):
                     # returning to a source already represented on the timeline.
                     score += 2.5 if video_source_use.get(h, 0) == 0 else 0.0
                     score -= min(1.0, video_source_use.get(h, 0) * 0.15)
-                if logo_guard is not None and kind == 'video':
+                if (logo_guard is not None or documentary) and kind == 'video':
                     logo_alternatives[src] = sorted(
                         set((l, (l + r) / 2, r)),
                         key=lambda x: (abs(x - start), x)
@@ -501,6 +520,17 @@ def plan(c, log):
                     start
                 ))
 
+            if documentary and kind == 'video':
+                # Evaluate ranked candidates lazily. Try multiple starts within
+                # the same non-overlapping gap before rejecting the source.
+                for item in sorted(candidates, reverse=True)[:8]:
+                    score_, gap_, tie_, src_, h_, start_ = item
+                    for other in dict.fromkeys([start_, *logo_alternatives.get(src_, [])]):
+                        if logo_guard is not None and not logo_guard.accepts(src_, other, t):
+                            continue
+                        if black_guard.accepts(src_, other, t):
+                            return score_, gap_, tie_, src_, h_, other
+                return None
             if logo_guard is not None and kind == 'video':
                 return choose_candidate(candidates, logo_alternatives, t, logo_guard)
             return (
@@ -628,6 +658,28 @@ def plan(c, log):
             elif options:
                 kind, nf, selected = options[0]
 
+            if not selected and documentary:
+                # Reuse a valid real image from this section rather than black
+                # footage or an unrelated celebrity. Only then use a neutral card.
+                nf = max(1, beat['end'] - pos)
+                query = beat['query']
+                safe = [src for src in pools['image'] if black_guard.image_ok(src)]
+                if safe:
+                    src = max(safe, key=lambda src: (score_media(query, src, story, n),
+                              src != Path(clips[-1]['source']) if clips else True))
+                    kind = 'image'
+                    selected = (0, 0, 0, src, hashes[src], 0)
+                    log(f"BLACK GUARD: phần {n}, {pos/fps:.2f}s: dùng lại ảnh thật phù hợp hơn khung đen.")
+                else:
+                    src = fallback_card(c, query)
+                    clips.append(dict(part=n,type='image',source=str(src),source_start=0,
+                        start=(frames+pos)/fps,frames=nf,duration=nf/fps,effect='Tĩnh',
+                        documentary_query=query,documentary_intent=beat['intent'],
+                        documentary_alignment=beat['alignment'],guard_prepared=True))
+                    log(f"BLACK GUARD: phần {n}, {pos/fps:.2f}s: thiếu tư liệu an toàn; dùng thẻ thông báo, tiếp tục voice.")
+                    pos += nf
+                    image_streak += 1
+                    continue
             if not selected:
                 raise ValueError(
                     f'Phần {n}: hết tư liệu '
