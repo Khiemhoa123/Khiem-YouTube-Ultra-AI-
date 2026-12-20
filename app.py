@@ -130,7 +130,7 @@ def content_adjustment(src, query, script, log):
 # ============================================================
 
 def plan(c, log):
-    from documentary_v13 import enabled as doc_enabled, build_beats, beat_at, choose_option, describe_image
+    from documentary_v13 import enabled as doc_enabled, build_beats, beat_at, choose_option, describe_image, available_starts
     documentary = doc_enabled(c)
     shared = None
     preview_limit = c.get('_preview_seconds') if documentary else None
@@ -158,6 +158,9 @@ def plan(c, log):
     logo_guard = LogoGuard(c, log) if logo_enabled(c) else None
     from smart_reframe_v133 import enabled as smart_reframe_enabled, SmartReframe
     smart_reframe = SmartReframe(c, log, logo_guard) if smart_reframe_enabled(c) else None
+    if documentary and logo_guard is not None and (smart_reframe is None or not smart_reframe.approved):
+        log("VIDEO PRIORITY: LỌC LOGO đang bật và chưa có video được phép căn khung thông minh; "
+            "nếu muốn tận dụng tư liệu có logo, tắt bộ lọc để giữ nguyên hình/ghi công.")
     fps = int(c['fps'])
 
     # Stable selection for identical inputs, useful for repeatable CapCut edits.
@@ -169,7 +172,7 @@ def plan(c, log):
         "speed": c.get("speed", "Smart"),
         "video_goal": c.get("target_video_percent", 60),
         "min_video": c.get("min_video_percent", 30),
-        "planner_revision": "scan_all_balance_20261123"
+        "planner_revision": "documentary_video_priority_20261220" if documentary else "scan_all_balance_20261123"
     }, sort_keys=True, ensure_ascii=False).encode("utf-8")).digest()
     rng = random.Random(int.from_bytes(seed[:8], "big"))
     used = set()
@@ -362,6 +365,14 @@ def plan(c, log):
         last_layout = ''
         seen_titles = set()
 
+        video_scan = dict(windows=0,black=0,logo=0,usable=0,too_short=0,clip_fallback=0)
+        visual_scores={}
+        def visual_score(kind,src,start,t,query):
+            key=(kind,str(src),round(start,6),round(t,6),query)
+            if key not in visual_scores:
+                visual_scores[key]=ai.score(kind,src,start,t,query)
+            return visual_scores[key]
+
         def pick(kind, nf, context, query):
             t = nf / fps
             candidates = []
@@ -401,6 +412,7 @@ def plan(c, log):
                         cur = max(cur, r)
 
                     if not gaps:
+                        if documentary: video_scan['too_short'] += 1
                         continue
 
                     l, r = max(
@@ -444,30 +456,26 @@ def plan(c, log):
                     try:
                         best = max(
                             (
-                                ai.score(
-                                    kind,
-                                    src,
-                                    x,
-                                    t,
-                                    query
-                                ),
+                                visual_score(kind,src,x,t,query),
                                 x
                             )
                             for x in starts
                         )
 
                         if best[0] <= -1:
-                            log(
-                                'V10: Bỏ tư liệu AI không đọc được: '
-                                + str(src)
-                            )
-                            continue
-
-                        score = (
-                            score * 0.12
-                            + best[0]
-                        )
-                        start = best[1]
+                            if documentary and kind == 'video':
+                                # A failed CLIP sample isn't proof the actual
+                                # video is unreadable. Keep filename/section
+                                # context and let Black Guard verify the scene.
+                                video_scan['clip_fallback'] += 1
+                                score=score*.12-.35
+                                log('VIDEO PRIORITY: CLIP không đọc mẫu, thử kiểm tra đoạn video: '+src.name)
+                            else:
+                                log('V10: Bỏ tư liệu AI không đọc được: '+str(src))
+                                continue
+                        else:
+                            score = score * 0.12 + best[0]
+                            start = best[1]
 
                     except Exception as e:
                         log(
@@ -509,10 +517,7 @@ def plan(c, log):
                     score += 2.5 if video_source_use.get(h, 0) == 0 else 0.0
                     score -= min(1.0, video_source_use.get(h, 0) * 0.15)
                 if (logo_guard is not None or documentary or smart_reframe is not None) and kind == 'video':
-                    logo_alternatives[src] = sorted(
-                        set((l, (l + r) / 2, r)),
-                        key=lambda x: (abs(x - start), x)
-                    )
+                    logo_alternatives[src] = available_starts(gaps,start,rich=documentary)
                 candidates.append((
                     score,
                     gap,
@@ -526,25 +531,40 @@ def plan(c, log):
                 # Inspect only ranked candidate windows; black frames are
                 # never accepted merely because a crop was possible.
                 fallback = None
-                for item in sorted(candidates, reverse=True)[:8]:
-                    score_, gap_, tie_, src_, h_, start_ = item
-                    for other in dict.fromkeys([start_, *logo_alternatives.get(src_, [])]):
-                        if documentary and not black_guard.accepts(src_, other, t):
-                            continue
-                        if smart_reframe is not None:
-                            decision, crop_plan = smart_reframe.decision(src_, other, t)
-                            if crop_plan and documentary and not black_guard.accepts(src_,other,t,crop=crop_plan['crop']):
-                                decision = "fallback"
-                            if decision == "reject":
+                ranked=sorted(candidates,reverse=True)
+                # First try the three usual positions in EVERY ranked source.
+                # Only if necessary try secondary positions and free gaps.
+                # This removes the old arbitrary top-eight cutoff while still
+                # stopping as soon as a safe window is found.
+                passes=(False,True) if documentary else (False,)
+                for extra in passes:
+                    for item in ranked if documentary else ranked[:8]:
+                        score_, gap_, tie_, src_, h_, start_ = item
+                        starts=logo_alternatives.get(src_,[start_])
+                        for other in (starts[4:] if extra else starts[:4]):
+                            if documentary:
+                                video_scan['windows'] += 1
+                            if documentary and not black_guard.accepts(src_, other, t):
+                                video_scan['black'] += 1
                                 continue
-                            if decision == "fallback":
-                                if fallback is None:
-                                    fallback = (score_, gap_, tie_, src_, h_, other)
+                            if smart_reframe is not None:
+                                decision, crop_plan = smart_reframe.decision(src_, other, t)
+                                if crop_plan and documentary and not black_guard.accepts(src_,other,t,crop=crop_plan['crop']):
+                                    decision = "fallback"
+                                if decision == "reject":
+                                    if documentary: video_scan['logo'] += 1
+                                    continue
+                                if decision == "fallback":
+                                    if fallback is None:
+                                        fallback = (score_, gap_, tie_, src_, h_, other)
+                                    continue
+                            elif logo_guard is not None and not logo_guard.accepts(src_, other, t):
+                                if documentary: video_scan['logo'] += 1
                                 continue
-                        elif logo_guard is not None and not logo_guard.accepts(src_, other, t):
-                            continue
-                        return score_, gap_, tie_, src_, h_, other
+                            if documentary: video_scan['usable'] += 1
+                            return score_, gap_, tie_, src_, h_, other
                 if fallback is not None:
+                    if documentary: video_scan['usable'] += 1
                     log(f"SMART REFRAME: giữ video {fallback[3].name}, không ép crop quá giới hạn.")
                 return fallback
             if logo_guard is not None and kind == 'video':
@@ -631,7 +651,13 @@ def plan(c, log):
                         break
 
             if documentary and options:
-                kind, nf, selected = choose_option(options, beat, video_frames, pos, target, min_video, goal_video)
+                source_ids={hashes[src] for src in pools['video']}
+                capacity=math.floor(fps*sum(max(0,lens[h]-sum(r-l for l,r in intervals.get(h,[]))) for h in source_ids))
+                kind, nf, selected = choose_option(options, beat, video_frames, pos, target,
+                    min_video, goal_video,image_streak=image_streak,remaining_video_capacity=capacity)
+                if kind=='image' and not any(o[0]=='video' for o in options) and goal_video>0 and not warned_shortage:
+                    log(f"VIDEO PRIORITY: phần {n} chưa có đoạn video hợp lệ ở nhịp này; tiếp tục ảnh, vẫn tìm video ở nhịp sau.")
+                    warned_shortage=True
             elif smart_timeline and options:
                 def option_score(option):
                     kind_, nf_, item_ = option
@@ -758,6 +784,20 @@ def plan(c, log):
                 clip['documentary_query'] = beat['query']
                 clip['documentary_intent'] = beat['intent']
                 clip['documentary_alignment'] = beat['alignment']
+                actual_score=None
+                if ai:
+                    try:
+                        value=float(visual_score(kind,src,start,t,beat['query']))
+                        if math.isfinite(value) and value>-1: actual_score=value
+                    except Exception as e:
+                        log(f"CLIP: không chấm được mẫu cảnh cuối cùng: {src.name}: {e}")
+                if actual_score is not None:
+                    clip['visual_match_method']='clip_context'
+                    clip['visual_match_score']=actual_score
+                    log(f"VISUAL MATCH: {src.name} @ {start:.2f}s | điểm CLIP+ngữ cảnh {actual_score:.3f} (không phải xác suất đúng nhân vật).")
+                else:
+                    clip['visual_match_method']='metadata_only'
+                    log(f"VISUAL MATCH: {src.name} | chỉ đối chiếu tên/kịch bản và kiểm tra file; chưa xác minh ngữ nghĩa bằng CLIP.")
                 if kind == 'image':
                     layout, title = describe_image(beat, src, last_layout)
                     # Avoid repeating the same graphic; only show a title once.
@@ -780,6 +820,11 @@ def plan(c, log):
             else:
                 image_streak += 1
 
+        if documentary:
+            log(f"VIDEO PRIORITY phần {n}: {len(pools['video'])} nguồn; {video_scan['windows']} lượt thử đoạn, "
+                f"{video_scan['black']} lượt đen/lỗi, {video_scan['logo']} lượt bị lọc logo; "
+                f"{video_scan['usable']} lượt tìm được đoạn hợp lệ; {video_scan['too_short']} lượt nguồn thiếu độ dài/trùng; "
+                f"{video_scan['clip_fallback']} lượt CLIP lỗi mẫu được thử lại.")
         if smart_timeline or documentary:
             actual = 100 * video_frames / max(1, target)
             log(f'AI SMART TIMELINE phần {n}: video {actual:.1f}% theo thời lượng; '
@@ -816,6 +861,11 @@ def plan(c, log):
         for s in part['clips']
     )
 
+    if documentary:
+        total_seconds=sum(s['duration'] for part in parts for s in part['clips'])
+        video_seconds=sum(s['duration'] for part in parts for s in part['clips'] if s['type']=='video')
+        log(f"VIDEO PRIORITY TỔNG: {video_seconds:.1f}s / {total_seconds:.1f}s video "
+            f"({100*video_seconds/max(.001,total_seconds):.1f}%), {video_count} cảnh video, {image_count} cảnh ảnh.")
     log(
         f'V8.2: {video_count} cảnh video, '
         f'{image_count} cảnh ảnh'
