@@ -2,6 +2,7 @@
 import json,uuid,copy,time,os,subprocess,shutil
 from pathlib import Path
 from auto_reframe_v123 import settings as reframe_settings
+from smart_reframe_v133 import valid_plan
 
 def uid(): return str(uuid.uuid4()).upper()
 def read(p): return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -36,16 +37,20 @@ def export(c,parts,log):
  zoom_template=templates['image'][1]['common_keyframes'][0]; mts={k:[] if isinstance(v,list) else copy.deepcopy(v) for k,v in orig.items()}; tracks={}
  for kind in ('video','audio'):
   tracks[kind]=copy.deepcopy(templates[kind][0]); tracks[kind].update(id=uid(),segments=[])
- now=int(time.time()*1e6); tid=uid(); pid=uid(); dest=root/(c['name']+'_'+pid[:8]); dt=dest/'Timelines'/tid; entries=[]; seen={}; probes={}; reframe_counts={'fit':0,'blur':0,'zoom':0}
+ now=int(time.time()*1e6); tid=uid(); pid=uid(); dest=root/(c['name']+'_'+pid[:8]); dt=dest/'Timelines'/tid; entries=[]; seen={}; probes={}; reframe_counts={'fit':0,'blur':0,'zoom':0,'smart':0}
  def probe(path):
   if path not in probes:
    raw=subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',path],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)); probes[path]=json.loads(raw)
   return probes[path]
- def add(kind,path,start,end,source_start,effect='Tĩnh',interview=False):
+ def add(kind,path,start,end,source_start,effect='Tĩnh',interview=False,smart_reframe=None):
   path=str(Path(path).resolve()).replace('\\','/'); length=end-start
   if length<=0:return
   _,s,m,k=templates[kind]; s=copy.deepcopy(s); m=copy.deepcopy(m); info=probe(path); streams=info['streams']; visual=next((v for v in streams if v['codec_type']=='video'),{}); width=visual.get('width',0); height=visual.get('height',0); full=10800000000 if kind=='image' else max(source_start+length,round(float(info['format'].get('duration',0))*1e6))
   framing=reframe_settings(c,path,info,interview) if kind=='video' else None
+  smart=valid_plan(c,path,smart_reframe,interview) if kind=='video' else None
+  if smart:
+   framing={'scale':smart['scale'],'blur':False,'approved':True}
+   reframe_counts['smart']+=1
   if framing:
    reframe_counts['fit']+=1
    reframe_counts['blur']+=int(framing['blur'])
@@ -70,6 +75,10 @@ def export(c,parts,log):
    z=float(c['iz'] if kind=='image' else c['vz'])/100; a,b=(1,z) if effect=='Zoom in' else (z,1) if effect=='Zoom out' else (1,1); a,b=(z,z) if kind=='video' else (a,b)
    if framing: a=b=framing['scale']
    s['clip']['scale']={'x':a,'y':a}
+   if smart:
+    s['clip']['transform']={'x':smart['transform']['x'],'y':smart['transform']['y']}
+   elif kind=='video' and framing:
+    s['clip']['transform']={'x':0.0,'y':0.0}
    if a!=b:
     key=copy.deepcopy(zoom_template); key['id']=uid(); key['keyframe_list']=[]
     for frac in (0,.25,.5,.75,1):
@@ -141,12 +150,14 @@ def export(c,parts,log):
     stop=end
    if stop>start:
     add(clip['type'],clip['source'],start,stop,
-        round(float(clip['source_start'])*1e6),clip['effect'],interview=bool(clip.get('interview_cutaway')))
+        round(float(clip['source_start'])*1e6),clip['effect'],interview=bool(clip.get('interview_cutaway')),smart_reframe=clip.get('smart_reframe'))
   if clipped_frames:
    log(f"CapCut phan {p.get('number','')}: can chinh {clipped_frames} canh o cuoi phan theo voice, khong doi voice.")
 
  if reframe_counts['fit']:
   log(f"AUTO REFRAME: {reframe_counts['fit']} cảnh căn khung, {reframe_counts['blur']} cảnh nền mờ, {reframe_counts['zoom']} cảnh zoom nhẹ có quyền chỉnh sửa.")
+ if reframe_counts['smart']:
+  log(f"SMART REFRAME: {reframe_counts['smart']} cảnh có zoom + vị trí khung chỉnh được trong CapCut.")
  # Subtitles are optional and created in CapCut Pro after opening the draft.
  # Never import stale SRT files from previous exports.
  # Safe native fade transition. No overlap or time shifts, never on interview.
