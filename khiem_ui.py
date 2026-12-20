@@ -107,7 +107,7 @@ DEFAULTS = {
 class KhiemYoutube:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("KHIEM YOUTUBE V12.3.1 BETA | AUTO REFRAME")
+        self.root.title("KHIEM YOUTUBE V13.0 BETA | AI DOCUMENTARY")
         self.root.geometry("1240x850")
         self.root.minsize(1000, 650)
         self.root.configure(bg=COLORS["bg"])
@@ -776,7 +776,7 @@ class KhiemYoutube:
 
         tk.Label(header, text="▣  KHIÊM YOUTUBE", bg=COLORS["bg"],
                  fg=COLORS["text"], font=("Segoe UI", 22, "bold")).pack(side="left")
-        tk.Label(header, text="  |  ULTRA AI STUDIO v12.3.1 BETA  |  AUTO REFRAME", bg=COLORS["bg"],
+        tk.Label(header, text="  |  ULTRA AI STUDIO v13.0 BETA  |  AI DOCUMENTARY", bg=COLORS["bg"],
                  fg=COLORS["accent"], font=("Segoe UI", 14, "bold")).pack(side="left")
 
         self.balance_status = tk.StringVar(value="Chưa có kết quả")
@@ -811,6 +811,66 @@ class KhiemYoutube:
         self.build_interview_audio_tab()
         from media_plan_tab_v12 import MediaPlanTab
         self.auto_media_tab = MediaPlanTab(self)
+        self.build_documentary_tab()
+
+    def build_documentary_tab(self):
+        from documentary_v13 import PALETTES
+        tab = ttk.Frame(self.tabs, padding=18)
+        self.tabs.add(tab, text="07  AI DOCUMENTARY")
+        tab.columnconfigure(1, weight=1)
+        ttk.Label(tab, text="DỰNG PHIM THEO KỊCH BẢN & GIỌNG ĐỌC",
+                  font=("Segoe UI", 15, "bold")).grid(row=0,column=0,columnspan=2,sticky="w")
+        ttk.Label(tab, text="Dùng dự án ở Tab 01. Không áp dụng tỷ lệ ảnh/video xen kẽ hoặc số giây cố định.",
+                  wraplength=780).grid(row=1,column=0,columnspan=2,sticky="w",pady=(5,15))
+        self.doc_style=tk.StringVar(value="Classic")
+        self.doc_goal=tk.StringVar(value="50")
+        self.doc_min=tk.StringVar(value="0")
+        self.doc_resolution=tk.StringVar(value="1920x1080")
+        self.doc_intro=tk.BooleanVar(value=False)
+        for row,label,var,values in (
+            (2,"Phong cách",self.doc_style,list(PALETTES)),
+            (3,"Mục tiêu video tư liệu (%)",self.doc_goal,("0","20","30","40","50","60","70","80","100")),
+            (4,"Tối thiểu video (cảnh báo %)",self.doc_min,("0","10","20","30","40","50","60","70","80","100")),
+            (5,"Khung hình",self.doc_resolution,("1920x1080","3840x2160")),
+        ):
+            ttk.Label(tab,text=label).grid(row=row,column=0,sticky="w",pady=5)
+            ttk.Combobox(tab,textvariable=var,values=values,state="readonly").grid(row=row,column=1,sticky="ew",padx=8,pady=5)
+        ttk.Checkbutton(tab,text="Thêm intro phỏng vấn thật nếu đã cấu hình ở Tab 01",
+                        variable=self.doc_intro).grid(row=6,column=0,columnspan=2,sticky="w",pady=8)
+        ttk.Label(tab,text="CLIP + Whisper · Khung ảnh lưu trữ · Thẻ năm/thứ hạng/số liệu có trong TXT · Giữ nguyên khung tư liệu",
+                  wraplength=780).grid(row=7,column=0,columnspan=2,sticky="w",pady=8)
+        actions=ttk.Frame(tab)
+        actions.grid(row=8,column=0,columnspan=2,sticky="ew",pady=12)
+        for i,(label,mode) in enumerate((
+            ("KIỂM TRA TIMELINE","check"),("XEM THỬ 60 GIÂY","preview"),
+            ("XUẤT CAPCUT","capcut"),("TẠO VIDEO MP4","render"))):
+            actions.columnconfigure(i,weight=1)
+            btn=ttk.Button(actions,text=label,command=lambda m=mode:self.start_documentary(m))
+            btn.grid(row=0,column=i,sticky="ew",padx=3)
+            self.buttons.append(btn)
+        ttk.Label(tab,text="Kết quả có hậu tố _Documentary; không ghi đè chế độ dựng cũ. Xem thử tối đa 60 giây voice, không intro.",
+                  wraplength=780).grid(row=9,column=0,columnspan=2,sticky="w",pady=8)
+
+    def start_documentary(self, mode):
+        if self.busy:
+            return
+        c=self.get_config()
+        if self.doc_intro.get() and not c.get("interview_enabled"):
+            messagebox.showinfo("Interview","Bật và cấu hình Interview trong Tab 01 trước, hoặc bỏ chọn intro.")
+            return
+        c.update(documentary_mode=True,documentary_style=self.doc_style.get(),
+                 smart_timeline="1", min_video_percent=self.doc_min.get(),
+                 target_video_percent=self.doc_goal.get(), res=self.doc_resolution.get(),
+                 fps="30",ai=True,align=True,iz="105",vz="100",
+                 reframe_mode="Tự căn khung",reframe_approved="[]",
+                 background="Nền mờ",transition="Không",
+                 effects=["Zoom in","Zoom out","Tĩnh"],
+                 interview_enabled=bool(self.doc_intro.get() and c.get("interview_enabled")))
+        if float(c["target_video_percent"])<float(c["min_video_percent"]):
+            messagebox.showwarning("Documentary","Mục tiêu video không thể thấp hơn mức tối thiểu.")
+            return
+        c["name"] += "_Documentary"
+        self.start(mode,config_override=c)
 
 
     def build_creator(self):
@@ -2294,7 +2354,7 @@ class KhiemYoutube:
         )
 
         self.log(
-            "=== KHIÊM YOUTUBE V12.3.1 AUTO REFRAME BETA ==="
+            "=== KHIÊM YOUTUBE V13.0 AI DOCUMENTARY BETA ==="
         )
         self.log(
             "Chế độ: " + mode
@@ -2365,7 +2425,7 @@ class KhiemYoutube:
                 fingerprint_fields.pop("logo_reference", None)
             for field in ("reframe_mode", "reframe_max_zoom", "reframe_approved"):
                 fingerprint_fields.pop(field, None)
-            fingerprint_fields["_planner_version"] = "scan_all_balance_v15"
+            fingerprint_fields["_planner_version"] = "documentary_v13_beta1" if config.get("documentary_mode") else "scan_all_balance_v15"
             fingerprint = hashlib.sha256(json.dumps(
                 [fingerprint_fields, source_manifest], ensure_ascii=False,
                 sort_keys=True, default=str
@@ -2424,7 +2484,7 @@ class KhiemYoutube:
                     logger("CẢNH BÁO SMART INTERVIEW INTRO: " + str(intro_error))
                     raise RuntimeError("Interview bắt buộc: không thể phân tích video phỏng vấn. " + str(intro_error)) from intro_error
 
-            if mode in ("render", "capcut") and config.get("_interview_intro"):
+            if mode in ("render", "capcut") and config.get("_interview_intro") and not config.get("documentary_mode"):
                 from smart_interview_intro import insert_interview_cutaways
                 logger("INTERVIEW: Chèn đúng một cảnh Interview 2 giây vào đầu mỗi Number, giữ nguyên voice.")
                 try:
@@ -2435,6 +2495,15 @@ class KhiemYoutube:
                 except Exception as cutaway_error:
                     logger("CẢNH BÁO INTERVIEW CUTAWAY: " + str(cutaway_error))
                     raise RuntimeError("Interview bắt buộc: lỗi chèn cảnh Number. " + str(cutaway_error)) from cutaway_error
+
+            if config.get("documentary_mode") and mode in ("render","capcut","preview"):
+                from documentary_v13 import materialize, preview
+                if mode == "preview":
+                    parts = preview(config, parts, logger)
+                    config["name"] += "_Preview60s"
+                logger("DOCUMENTARY: tạo bố cục ảnh từ nội dung timeline.")
+                parts = materialize(config, parts, logger)
+                validate_timeline(parts, config, logger)
 
             timeline = (
                 Path(config["out"])
@@ -2472,9 +2541,9 @@ class KhiemYoutube:
                     logger
                 )
                 if config.get("_interview_intro"):
-                    logger("Đã thêm Interview mở đầu và các cảnh Interview 2 giây trong CapCut: " + str(project_path))
+                    logger(("Đã thêm Interview mở đầu: " if config.get("documentary_mode") else "Đã thêm Interview mở đầu và các cảnh Interview 2 giây trong CapCut: ") + str(project_path))
 
-            elif mode == "render":
+            elif mode in ("render","preview"):
                 logger("MP4: Bắt đầu render.")
                 engine.render(
                     config,
