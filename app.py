@@ -130,6 +130,8 @@ def content_adjustment(src, query, script, log):
 # ============================================================
 
 def plan(c, log):
+    from documentary_v13 import enabled as doc_enabled, build_beats, beat_at, choose_option, describe_image
+    documentary = doc_enabled(c)
     shared = None
     if c.get('project_folder'):
         from auto_project_v11 import discover
@@ -191,7 +193,7 @@ def plan(c, log):
             'Số thứ tự voice và TXT không khớp'
         )
 
-    counts = [int(c['vn']), int(c['an'])]
+    counts = [1, 1] if documentary else [int(c['vn']), int(c['an'])]
     pattern = (
         ['video'] * counts[0]
         + ['image'] * counts[1]
@@ -201,7 +203,7 @@ def plan(c, log):
         raise ValueError('Số cảnh không hợp lệ')
 
     ts = {
-        k: times(c[k + 'time'], c[k + 'mode'])
+        k: [5] if documentary else times(c[k + 'time'], c[k + 'mode'])
         for k in ['video', 'image']
     }
 
@@ -335,6 +337,11 @@ def plan(c, log):
         target = end - frames
         pos = 0
         clips = []
+        beats = build_beats(script, aligned, target, fps) if documentary else []
+        if documentary:
+            log(f'DOCUMENTARY: phần {n}, {len(beats)} nhịp câu; ' + ('Whisper' if aligned else 'ước tính từ TXT (không phải timestamp thật)'))
+        last_layout = ''
+        seen_titles = set()
 
         def pick(kind, nf, context, query):
             t = nf / fps
@@ -503,7 +510,7 @@ def plan(c, log):
             )
 
         smart_timeline = str(c.get('smart_timeline', '1')).lower() not in ('0', 'false', 'off')
-        min_video = max(0.30, min(1.0, float(c.get('min_video_percent', 30)) / 100))
+        min_video = max(0.0 if documentary else 0.30, min(1.0, float(c.get('min_video_percent', 30)) / 100))
         goal_video = max(min_video, min(1.0, float(c.get('target_video_percent', 60)) / 100))
         video_frames = 0
         warned_shortage = False
@@ -512,10 +519,11 @@ def plan(c, log):
         ts['image'] = [4, 5, 6]
 
         while pos < target:
-            preferred = pattern[len(clips) % len(pattern)]
+            beat = beat_at(beats, pos) if documentary else None
+            preferred = ('video' if beat['intent']=='action' else 'image') if documentary else pattern[len(clips) % len(pattern)]
             selected = None
             options = []
-            kinds = ('video', 'image') if smart_timeline else (
+            kinds = ('video', 'image') if (documentary or smart_timeline) else (
                 preferred, 'image' if preferred == 'video' else 'video'
             )
             for kind in kinds:
@@ -530,6 +538,8 @@ def plan(c, log):
                     )
                 )
 
+                if documentary:
+                    nf = max(1, beat['end'] - pos)
                 mid = int(
                     len(tokens)
                     * (pos + nf / 2)
@@ -548,7 +558,7 @@ def plan(c, log):
 
                 # Prefer the real spoken words when alignment is available.
                 # Add a small amount of script context for entity matching.
-                query = (spoken + ' ' + query[:180]).strip() if spoken else query
+                query = beat['query'] if documentary else ((spoken + ' ' + query[:180]).strip() if spoken else query)
 
                 context = (
                     words(query)
@@ -562,7 +572,7 @@ def plan(c, log):
 
                 candidate = pick(kind, nf, context, query)
                 if kind == 'video' and not candidate:
-                    for seconds in (6, 5):
+                    for seconds in ((7, 5, 3, 2, 1) if documentary else (6, 5)):
                         smaller = min(target - pos, seconds * fps)
                         if smaller >= nf: continue
                         candidate = pick(kind, smaller, context, query)
@@ -571,10 +581,12 @@ def plan(c, log):
                             break
                 if candidate:
                     options.append((kind, nf, candidate))
-                    if not smart_timeline:
+                    if not smart_timeline and not documentary:
                         break
 
-            if smart_timeline and options:
+            if documentary and options:
+                kind, nf, selected = choose_option(options, beat, video_frames, pos, target, min_video, goal_video)
+            elif smart_timeline and options:
                 def option_score(option):
                     kind_, nf_, item_ = option
                     base = item_[0]
@@ -669,6 +681,26 @@ def plan(c, log):
                 )
             ))
 
+            if documentary:
+                clip = clips[-1]
+                clip['documentary_query'] = beat['query']
+                clip['documentary_intent'] = beat['intent']
+                clip['documentary_alignment'] = beat['alignment']
+                if kind == 'image':
+                    layout, title = describe_image(beat, src, last_layout)
+                    # Avoid repeating the same graphic; only show a title once.
+                    if title and title.casefold() in seen_titles:
+                        layout, title = ('archive' if last_layout != 'archive' else 'film'), ''
+                    if title:
+                        seen_titles.add(title.casefold())
+                    clip['documentary_layout'] = layout
+                    clip['documentary_title'] = title
+                    clip['effect'] = 'Tĩnh' if title else ('Zoom out' if layout == 'album' else 'Zoom in')
+                    last_layout = layout
+                else:
+                    clip['effect'] = 'Tĩnh'
+                    clip['documentary_layout'] = 'footage'
+                log(f"DOCUMENTARY: {clip['documentary_intent']} / {clip['documentary_layout']} / {t:.2f}s")
             pos += nf
             if kind == 'video':
                 video_frames += nf
@@ -676,12 +708,12 @@ def plan(c, log):
             else:
                 image_streak += 1
 
-        if smart_timeline:
+        if smart_timeline or documentary:
             actual = 100 * video_frames / max(1, target)
             log(f'AI SMART TIMELINE phần {n}: video {actual:.1f}% theo thời lượng; '
                 f'tối thiểu {min_video*100:.0f}%, mục tiêu {goal_video*100:.0f}%.')
             if actual + 0.01 < min_video * 100:
-                log(f'CẢNH BÁO: Phần {n} chưa đạt 30% video; nguồn hợp lệ hoặc vị trí dựng không đủ. Đã tận dụng các cảnh video có thể chọn.')
+                log(f'CẢNH BÁO: Phần {n} chưa đạt {min_video*100:.0f}% video; nguồn hợp lệ hoặc vị trí dựng không đủ. Đã tận dụng các cảnh video có thể chọn.')
 
         parts.append(dict(
             number=n,
@@ -812,6 +844,9 @@ def render(c, parts, log, progress):
                     base = fit.replace(":(oh-ih)/2,", ":(oh-ih)/2:color=" + color + ",")
 
                 if s['type'] == 'image':
+                    if s.get('original_source') and s.get('documentary_layout'):
+                        base = fit
+                        z = min(1.055,z)
                     e = s['effect']
                     frac = f'on/{max(1, nf - 1)}'
                     ease = (
@@ -1134,6 +1169,7 @@ def render(c, parts, log, progress):
             '-c:a', 'aac',
             '-b:a', '320k',
             '-movflags', '+faststart',
+            *(['-shortest'] if c.get('documentary_mode') else []),
             str(dest)
         ])
 
