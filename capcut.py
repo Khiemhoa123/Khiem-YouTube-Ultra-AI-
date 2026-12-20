@@ -86,7 +86,16 @@ def export(c,parts,log):
   if duration<=0: raise ValueError('Interview intro duration must be positive')
   end=round(duration*1e6)
   us=round(float(intro['source_start'])*1e6)
-  add('video',intro['source'],0,end,us,'Tĩnh',interview=True)
+  if c.get('documentary_mode'):
+   from documentary_guard_v13 import Guard, fallback_card
+   if Guard(log).accepts(intro['source'],float(intro['source_start']),duration):
+    add('video',intro['source'],0,end,us,'Tĩnh',interview=True)
+   else:
+    card=fallback_card(c,'interview')
+    add('image',str(card),0,end,0,'Tĩnh')
+    log('BLACK GUARD: intro có hình đen, giữ nguyên âm thanh thật và dùng thẻ báo thiếu hình.')
+  else:
+   add('video',intro['source'],0,end,us,'Tĩnh',interview=True)
   audio_dir=Path(c['out'])/'_interview_audio'
   audio_dir.mkdir(parents=True,exist_ok=True)
   audio_path=audio_dir/(Path(intro['source']).stem+'_'+str(round(float(intro['source_start'])*1000))+'_'+str(round(duration*1000))+'.wav')
@@ -110,11 +119,18 @@ def export(c,parts,log):
    continue
   base=min(float(x['start']) for x in clips)
   clipped_frames=0
-  for clip in clips:
+  cursor=begin
+  for idx,clip in enumerate(clips):
    relative=max(0.0,float(clip['start'])-base)
    start=begin+round(relative*1e6)
    clip_seconds=2.0 if clip.get('interview_cutaway') else float(clip.get('duration',0))
    stop=start+round(clip_seconds*1e6)
+   if c.get('documentary_mode'):
+    # Snap each boundary to the previous one. Round cumulative time, not
+    # independent clip lengths; the final boundary is the exact voice end.
+    start=cursor
+    stop=end if idx==len(clips)-1 else min(end,begin+round((relative+clip_seconds)*1e6))
+    cursor=stop
    # Frame-rounded video can exceed the voice by less than a frame.
    # Trim only the excess; never change the voice or insert overlap.
    if start>=end:
