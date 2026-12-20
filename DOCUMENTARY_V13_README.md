@@ -1,0 +1,21 @@
+# Khiêm YouTube V13.0 AI Documentary beta 1
+
+Based on verified V12.3.1 Auto Reframe source. The previous modes stay available.
+
+## Cách sử dụng
+1. Chọn dự án trong Tab 01 (voice, TXT, ảnh, video theo từng số thứ tự). Auto Media vẫn là Tab 06.
+2. Mở Tab 07 AI Documentary, chọn phong cách Sports, Hollywood, Rock, Country, Soul, Fashion hoặc Classic.
+3. Mặc định Full HD 30 FPS; mục tiêu 50% video là ưu tiên mềm, mức tối thiểu mặc định 0 là cảnh báo (không còn chu kỳ 1 video/3 ảnh). Không lấy chéo thư mục.
+4. Kiểm tra timeline hoặc xuất Preview60s: preview dựng tối đa 60 giây voice, không có intro; lần đầu vẫn phân tích timeline đầy đủ. Lần sau dùng cache nếu nguyên liệu không đổi.
+5. Xuất CapCut hoặc MP4. File và tên project có hậu tố _Documentary; preview có thêm _Preview60s.
+6. Có thể bật intro thật trong Tab 01 và chọn thêm intro trong Tab 07. Không bắt buộc chèn interview 2 giây ở đầu mỗi Number trong chế độ mới.
+7. Không xóa thư mục _documentary_cards trong thư mục xuất khi dự án CapCut còn dùng: thẻ ảnh là PNG có bố cục hoàn chỉnh. Nguồn ảnh gốc vẫn giữ nguyên và được ghi ở timeline JSON.
+
+## Tính năng beta
+- Whisper word timestamps, ngắt cảnh ở câu/dấu nghỉ, giới hạn độ dài để tránh cảnh quá lâu. Fallback TXT có thông báo rõ nếu mô hình không hoạt động.
+- Chọn ảnh / video theo ý nghĩa, CLIP và tên tệp như bản cũ, ràng buộc không lặp đoạn nguồn. Không tạo video AI bằng mô hình sinh video.
+- Thẻ năm, thứ hạng, số liệu hoặc tên có bằng chứng trong TXT / tên ảnh; không bịa sự kiện. Quy tắc nhận diện đơn giản, không phải LLM hiểu mọi ngữ cảnh. Thẻ chưa nhận diện được dùng bố cục ảnh tư liệu.
+- Filmstrip, album, archive, profile, rank, event, stat; ba bố cục ảnh thích ứng; bảy palette. Ảnh giữ nguyên tỉ lệ, zoom nhẹ cho cảnh không chữ; video dùng fit-first Auto Reframe đã có.
+- Đồ họa là PNG đã ghép, vẫn chỉnh được thời điểm, thời lượng, vị trí clip trong CapCut; không sửa từng chữ như text layer native. Nên kiểm tra xem ảnh và nội dung thẻ có thực sự khớp trước khi đăng. Mặc định cắt thẳng theo nhịp câu, chưa tự sinh nhạc, chưa nhận diện khuôn mặt, chưa áp dụng AI tăng nét/khử nhiễu.
+- Không tìm cách xóa watermark; dùng tư liệu có quyền sử dụng. Nguồn không đủ sẽ có cảnh báo hoặc dừng thay vì tự bịa.
+- Kiểm thử Linux bằng tư liệu tổng hợp: 5 tests, có sinh MP4 thật (CPU) và kiểm tra duration/streams. Chưa thử GUI, GPU NVIDIA và CapCut trên Windows.
