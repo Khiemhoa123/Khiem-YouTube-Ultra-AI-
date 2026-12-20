@@ -23,5 +23,7 @@ Based on verified V12.3.1 Auto Reframe source. The previous modes stay available
 ## V13.0.1 – Smooth MP4 preview
 - Chỉ sửa render MP4/Xem thử 60 giây của Tab 07: thay zoompan làm tròn vùng crop bằng phép biến đổi phối cảnh tọa độ số thực, nội suy cubic từng frame ở 30 FPS. Giữ endpoints zoom giống preset 105%, không đổi bố cục hay thuật toán lập timeline.
 - CapCut xuất dự án bằng nguyên mã capcut.py đã dùng trong Beta 1. Không thay keyframe native đang chạy tốt.
-- Preview/MP4 mới mang hậu tố _SmoothZoom để đối chiếu với file cũ. Cache timeline vẫn dùng được nếu đầu vào không đổi.
+- Preview/MP4 mới mang hậu tố _LargeFrame_SmoothZoom để đối chiếu với file cũ. Cache timeline vẫn dùng được nếu đầu vào không đổi.
 - Kiểm thử nhân tạo kiểm tra dịch chuyển điểm ảnh đều, 90 frame/3 giây, và tạo MP4 có tiếng hình đúng duration. Chưa thử GPU/FFmpeg Windows và video thật của người dùng.
+
+- Vùng ảnh tăng lên 87% chiều cao (filmstrip, trước 68%), 90% (album, trước 78%) và 94% (archive, trước 80%); các tỷ lệ là vùng bố cục trước viền. Ảnh fit đúng tỷ lệ, không bắt ảnh dọc phải kéo dãn thành 16:9. Dải phim mỏng và nền mờ lấp khoảng trống. CapCut mới có hậu tố _LargeFrame; dự án cũ và PNG cũ được giữ. Cache timeline nguyên vẹn; cache thẻ ảnh đổi version.
