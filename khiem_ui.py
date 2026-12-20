@@ -2500,9 +2500,11 @@ class KhiemYoutube:
                 from documentary_v13 import materialize, preview
                 if mode == "preview":
                     parts = preview(config, parts, logger)
-                    config["name"] += "_SmoothZoom_Preview60s"
+                    config["name"] += "_LargeFrame_SmoothZoom_Preview60s"
                 elif mode == "render":
-                    config["name"] += "_SmoothZoom"
+                    config["name"] += "_LargeFrame_SmoothZoom"
+                elif mode == "capcut":
+                    config["name"] += "_LargeFrame"
                 logger("DOCUMENTARY: tạo bố cục ảnh từ nội dung timeline.")
                 parts = materialize(config, parts, logger)
                 validate_timeline(parts, config, logger)
