@@ -107,7 +107,7 @@ DEFAULTS = {
 class KhiemYoutube:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("KHIEM YOUTUBE V13.0 BETA | AI DOCUMENTARY")
+        self.root.title("KHIEM YOUTUBE V13.0.1 BETA | AI DOCUMENTARY")
         self.root.geometry("1240x850")
         self.root.minsize(1000, 650)
         self.root.configure(bg=COLORS["bg"])
@@ -776,7 +776,7 @@ class KhiemYoutube:
 
         tk.Label(header, text="▣  KHIÊM YOUTUBE", bg=COLORS["bg"],
                  fg=COLORS["text"], font=("Segoe UI", 22, "bold")).pack(side="left")
-        tk.Label(header, text="  |  ULTRA AI STUDIO v13.0 BETA  |  AI DOCUMENTARY", bg=COLORS["bg"],
+        tk.Label(header, text="  |  ULTRA AI STUDIO v13.0.1 BETA  |  AI DOCUMENTARY", bg=COLORS["bg"],
                  fg=COLORS["accent"], font=("Segoe UI", 14, "bold")).pack(side="left")
 
         self.balance_status = tk.StringVar(value="Chưa có kết quả")
@@ -2354,7 +2354,7 @@ class KhiemYoutube:
         )
 
         self.log(
-            "=== KHIÊM YOUTUBE V13.0 AI DOCUMENTARY BETA ==="
+            "=== KHIÊM YOUTUBE V13.0.1 AI DOCUMENTARY BETA ==="
         )
         self.log(
             "Chế độ: " + mode
@@ -2500,7 +2500,9 @@ class KhiemYoutube:
                 from documentary_v13 import materialize, preview
                 if mode == "preview":
                     parts = preview(config, parts, logger)
-                    config["name"] += "_Preview60s"
+                    config["name"] += "_SmoothZoom_Preview60s"
+                elif mode == "render":
+                    config["name"] += "_SmoothZoom"
                 logger("DOCUMENTARY: tạo bố cục ảnh từ nội dung timeline.")
                 parts = materialize(config, parts, logger)
                 validate_timeline(parts, config, logger)
