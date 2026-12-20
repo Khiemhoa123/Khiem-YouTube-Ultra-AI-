@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter
 
-VERSION = "v13.0.1-large-frame"
+VERSION = "v13.1-visual-variety"
 PALETTES = {
     "Sports": ("#101b29", "#e7b658", "#e9eef4"),
     "Hollywood": ("#281923", "#ddbc8c", "#f5e8d4"),
@@ -214,6 +214,15 @@ def compose(source, destination, layout, title, style, size):
         im=ImageOps.exif_transpose(original).convert("RGB")
         # Limit working resolution without distorting the picture.
         im.thumbnail((w*2,h*2),Image.Resampling.LANCZOS)
+    from documentary_layouts_v13 import expanded
+    expanded_canvas=expanded(im,layout,title,(bg,accent,ink),(w,h),_matte,_font)
+    if expanded_canvas is not None:
+        destination=Path(destination)
+        destination.parent.mkdir(parents=True,exist_ok=True)
+        tmp=destination.with_suffix(".tmp.png")
+        expanded_canvas.save(tmp,format="PNG")
+        tmp.replace(destination)
+        return
     canvas=Image.new("RGB",(w,h),bg)
     d=ImageDraw.Draw(canvas)
     u=max(1,round(h/1080*12))
