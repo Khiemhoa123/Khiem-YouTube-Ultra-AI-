@@ -15,7 +15,7 @@ def _excluded(p):
     return any(x.lower() in {"__pycache__", ".git", "models", "cache", "exports", "output"}
                for x in p.parts)
 
-def discover(root, interview=None):
+def discover(root, interview=None, scan_media=True, allow_partial=False):
     base = Path(root).expanduser().resolve()
     if not base.is_dir():
         raise ValueError("Thư mục dự án không tồn tại: " + str(base))
@@ -29,9 +29,17 @@ def discover(root, interview=None):
             base / "01 - Voice", base / "02 - Kich Ban TXT",
             base / "03 - Hinh Anh", base / "04 - Video"
         ]
+        if not scan_media: scan_roots = scan_roots[:2]
         source_files = (p for folder in scan_roots if folder.is_dir() for p in folder.rglob("*"))
     else:
-        source_files = base.rglob("*")
+        if scan_media:
+            source_files = base.rglob("*")
+        else:
+            # Legacy projects: root files and non-media folders only.
+            skip = {"ảnh", "video", "03 - hinh anh", "04 - video", "interview", "05 - interview", "06 - xuat video", "output", "exports"}
+            source_files = (p for child in base.iterdir() if child.name.lower() not in skip
+                            for p in ([child] if not child.is_dir() else child.rglob("*")))
+
     for p in sorted(source_files, key=lambda p: str(p).casefold()):
         if not p.is_file() or _excluded(p.relative_to(base)):
             continue
@@ -44,9 +52,9 @@ def discover(root, interview=None):
             n = int(m.group(1))
             key = "voice" if suffix in AUDIO else "txt"
             candidates[key].setdefault(n, []).append(p)
-        elif suffix in IMAGES:
+        elif scan_media and suffix in IMAGES:
             result["images"].append(p)
-        elif suffix in VIDEOS and p.resolve() != interview_path:
+        elif scan_media and suffix in VIDEOS and p.resolve() != interview_path:
             result["videos"].append(p)
     def _name_key(path):
         stem = re.sub(r"^\s*\d+\s*[-_. ]*", "", path.stem.lower())
@@ -75,7 +83,7 @@ def discover(root, interview=None):
                         head = handle.read(16)
                     if not head:
                         raise ValueError("empty file")
-                    if kind == "txt":
+                    if kind == "txt" and scan_media:
                         p.read_text(encoding="utf-8-sig")
                     usable.append(p)
                 except (OSError, UnicodeError, ValueError) as exc:
@@ -99,11 +107,11 @@ def discover(root, interview=None):
                 })
     if not result["voice"]:
         raise ValueError("Không tìm thấy Voice có số thứ tự trong thư mục chung")
-    if set(result["voice"]) != set(result["txt"]):
+    if scan_media and set(result["voice"]) != set(result["txt"]):
         missing_txt = sorted(set(result["voice"]) - set(result["txt"]))
         missing_voice = sorted(set(result["txt"]) - set(result["voice"]))
         raise ValueError("Voice/TXT không khớp. Thiếu TXT: %s; thiếu Voice: %s" %
                          (missing_txt, missing_voice))
-    if not result["images"] and not result["videos"]:
+    if scan_media and not allow_partial and not result["images"] and not result["videos"]:
         raise ValueError("Không tìm thấy ảnh hoặc video trong thư mục chung")
     return result
