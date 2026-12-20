@@ -108,7 +108,7 @@ DEFAULTS = {
 class KhiemYoutube:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("KHIEM YOUTUBE V13.3 BETA | SMART REFRAME")
+        self.root.title("KHIEM YOUTUBE V13.4 BETA | VIDEO DECODE FIX")
         self.root.geometry("1240x850")
         self.root.minsize(1000, 650)
         self.root.configure(bg=COLORS["bg"])
@@ -821,18 +821,18 @@ class KhiemYoutube:
         tab.columnconfigure(1, weight=1)
         ttk.Label(tab, text="DỰNG PHIM THEO KỊCH BẢN & GIỌNG ĐỌC",
                   font=("Segoe UI", 15, "bold")).grid(row=0,column=0,columnspan=2,sticky="w")
-        ttk.Label(tab, text="Dùng dự án ở Tab 01. Không áp dụng tỷ lệ ảnh/video xen kẽ hoặc số giây cố định.",
+        ttk.Label(tab, text="Dùng dự án ở Tab 01. Ưu tiên 60% video, tối thiểu 30% nếu đủ tư liệu hợp lệ; giữ nhịp theo kịch bản.",
                   wraplength=780).grid(row=1,column=0,columnspan=2,sticky="w",pady=(5,15))
         self.doc_style=tk.StringVar(value="Classic")
-        self.doc_goal=tk.StringVar(value="50")
-        self.doc_min=tk.StringVar(value="0")
+        self.doc_goal=tk.StringVar(value="60")
+        self.doc_min=tk.StringVar(value="30")
         self.doc_resolution=tk.StringVar(value="1920x1080")
         self.doc_intro=tk.BooleanVar(value=False)
         self.doc_variety=tk.StringVar(value="Cân bằng")
         for row,label,var,values in (
             (2,"Phong cách",self.doc_style,list(PALETTES)),
             (3,"Mục tiêu video tư liệu (%)",self.doc_goal,("0","20","30","40","50","60","70","80","100")),
-            (4,"Tối thiểu video (cảnh báo %)",self.doc_min,("0","10","20","30","40","50","60","70","80","100")),
+            (4,"Tối thiểu video nếu đủ nguồn (%)",self.doc_min,("0","10","20","30","40","50","60","70","80","100")),
             (5,"Khung hình",self.doc_resolution,("1920x1080","3840x2160")),
             (6,"Độ đa dạng bố cục",self.doc_variety,("Cân bằng","Đa dạng tối đa","Tự nhiên / ít khung")),
         ):
@@ -2367,7 +2367,7 @@ class KhiemYoutube:
         )
 
         self.log(
-            "=== KHIÊM YOUTUBE V13.3 SMART AUTO REFRAME BETA ==="
+            "=== KHIÊM YOUTUBE V13.4 VIDEO DECODE FIX & VIDEO PRIORITY BETA ==="
         )
         self.log(
             "Chế độ: " + mode
@@ -2406,7 +2406,7 @@ class KhiemYoutube:
         try:
             if config.get("_preview_seconds"):
                 logger("PREVIEW NHANH: giới hạn 60 giây trước khi quét tư liệu, không dùng cache toàn video.")
-                config["name"] += "_SmartReframe_Preview60s"
+                config["name"] += "_VideoPriority_Preview60s"
                 parts = engine.plan(config, logger)
             else:
                 # Sử dụng thuật toán V6.8.
@@ -2444,7 +2444,7 @@ class KhiemYoutube:
                 if config.get("reframe_mode") != "Căn khung thông minh":
                     for field in ("reframe_mode", "reframe_max_zoom", "reframe_approved", "smart_reframe_approved"):
                         fingerprint_fields.pop(field, None)
-                fingerprint_fields["_planner_version"] = "documentary_v13_smartreframe_v3" if config.get("documentary_mode") else "scan_all_balance_v15_smartreframe_v3"
+                fingerprint_fields["_planner_version"] = "documentary_v13_decode_visual_v4" if config.get("documentary_mode") else "scan_all_balance_v16_visual_decode_v4"
                 fingerprint = hashlib.sha256(json.dumps(
                     [fingerprint_fields, source_manifest], ensure_ascii=False,
                     sort_keys=True, default=str
@@ -2522,9 +2522,9 @@ class KhiemYoutube:
             if config.get("documentary_mode") and mode in ("render","capcut","preview"):
                 from documentary_v13 import materialize
                 if mode == "render":
-                    config["name"] += "_SmartReframe_SmoothZoom"
+                    config["name"] += "_VideoPriority_SmoothZoom"
                 elif mode == "capcut":
-                    config["name"] += "_SmartReframe"
+                    config["name"] += "_VideoPriority"
                 logger("DOCUMENTARY: tạo bố cục ảnh từ nội dung timeline.")
                 parts = materialize(config, parts, logger)
                 validate_timeline(parts, config, logger)
