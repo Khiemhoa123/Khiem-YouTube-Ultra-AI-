@@ -27,3 +27,11 @@ Based on verified V12.3.1 Auto Reframe source. The previous modes stay available
 - Kiểm thử nhân tạo kiểm tra dịch chuyển điểm ảnh đều, 90 frame/3 giây, và tạo MP4 có tiếng hình đúng duration. Chưa thử GPU/FFmpeg Windows và video thật của người dùng.
 
 - Vùng ảnh tăng lên 87% chiều cao (filmstrip, trước 68%), 90% (album, trước 78%) và 94% (archive, trước 80%); các tỷ lệ là vùng bố cục trước viền. Ảnh fit đúng tỷ lệ, không bắt ảnh dọc phải kéo dãn thành 16:9. Dải phim mỏng và nền mờ lấp khoảng trống. CapCut mới có hậu tố _LargeFrame; dự án cũ và PNG cũ được giữ. Cache timeline nguyên vẹn; cache thẻ ảnh đổi version.
+
+
+## V13.1 – Visual Variety
+- Kho 20 bố cục ảnh (14 loại chung + 6 loại theo chủ đề), 4 thẻ thông tin khác nhau. Theo một preset, 14 loại chung và một loại chủ đề có thể được lựa chọn, cộng các thẻ phù hợp với kịch bản.
+- Ưu tiên ảnh tràn khung không viền; ảnh dọc hoặc gần vuông giữ tỷ lệ thật với nền mềm. Không cắt ảnh nguồn để ép tràn màn hình.
+- Lập lịch bố cục sau khi lấy timeline/cache: xét tỷ lệ ảnh, ý định đoạn kể, phong cách, lịch sử toàn dự án, giảm lặp kiểu và nhóm bố cục. Không hai ảnh liên tiếp cùng kiểu; filmstrip không xuất hiện trong năm ảnh kế tiếp; hiển thị cùng tiêu đề tối đa một lần. Thay đổi zoom in/zoom out/cảnh tĩnh có kiểm soát.
+- Tab 07 có 3 mức: Cân bằng, Đa dạng tối đa, Tự nhiên / ít khung. Đổi mức không cần phân tích lại CLIP/Whisper nếu nguồn và cấu hình khác giữ nguyên.
+- Không sửa thời lượng, các clip video thật hoặc nguồn media khi đổi bố cục. Không tự tìm tải thêm ảnh/video ngoài kho dự án. File/dự án có hậu tố _VisualVariety. CapCut exporter và smooth zoom MP4 như V13.0.1.
