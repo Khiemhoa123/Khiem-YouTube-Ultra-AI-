@@ -1,7 +1,8 @@
 """Sampled corner-overlay screening for ordinary video cutaways.
 
-Only selects alternative source segments. Never erases marks, alters source media,
-or modifies an interview. Detection is sampled and cannot certify rights.
+Selects alternative source segments and optionally returns sampled overlay bounds
+for authorized per-shot reframing. Never alters source media or an interview.
+Detection is sampled and cannot certify rights.
 """
 from functools import lru_cache
 from collections import OrderedDict
@@ -125,7 +126,7 @@ class ReferenceMatcher:
             self._templates.popitem(last=False)
         return shape, prepared
 
-    def detect(self, frame):
+    def detect(self, frame, return_box=False):
         import numpy as np
         height, width = frame.shape
         rh, rw = max(8, int(height * .38)), max(8, int(width * .38))
@@ -134,7 +135,7 @@ class ReferenceMatcher:
         shape, templates = self._prepare(width, rh, rw)
         if not templates:
             return None
-        best = (0.0, "")
+        best = (0.0, "", None)
         for corner, y, x in zip(CORNERS, (0, 0, height-rh, height-rh),
                                  (0, width-rw, 0, width-rw)):
             roi = frame[y:y+rh, x:x+rw].astype(np.float64)
@@ -150,13 +151,16 @@ class ReferenceMatcher:
                                   out=np.zeros_like(product), where=variances > 1e-6)
                 value = float(score.max())
                 if value > best[0]:
-                    best = (value, corner)
+                    yy, xx = np.unravel_index(int(score.argmax()), score.shape)
+                    box = ((x+xx)/width,(y+yy)/height,(x+xx+w)/width,(y+yy+h)/height)
+                    best = (value, corner, box)
             if best[0] >= SCORE_THRESHOLD:
-                return best[1], min(1.0, best[0])
+                hit = (best[1], min(1.0, best[0]))
+                return (*hit,best[2]) if return_box else hit
         return None
 
 
-def detect_persistent_overlay(frames):
+def detect_persistent_overlay(frames, return_box=False):
     """Conservative cue: stable two-direction edges amid changing corner pixels.
 
     It is not a generic logo classifier. A static scene or a one-direction
@@ -242,6 +246,31 @@ def detect_persistent_overlay(frames):
                         around = motion[max(0,y0+y-py):min(height,y0+y+wh+py),
                                         max(0,x0+x-px):min(width,x0+x+ww+px)]
                         if around.size and around.mean() >= .24:
+                            if return_box:
+                                # A small qualifying window may see only a
+                                # fragment of a larger mark. Expand through
+                                # nearby persistent pixels before fitting.
+                                # A large connected static object is deliberately
+                                # rejected later by the bounded zoom solver.
+                                evidence=(stable | ex_all | ey_all)[y0:y0+rh,x0:x0+rw]
+                                grown=np.zeros((rh,rw),dtype=bool)
+                                grown[y:y+wh,x:x+ww]=combined[y:y+wh,x:x+ww]
+                                for _ in range(rh+rw):
+                                    p=np.pad(grown,2)
+                                    adjacent=(p[2:-2,2:-2] | p[:-4,2:-2] | p[4:,2:-2]
+                                              | p[2:-2,:-4] | p[2:-2,4:]
+                                              | p[1:-3,2:-2] | p[3:-1,2:-2]
+                                              | p[2:-2,1:-3] | p[2:-2,3:-1])
+                                    nxt=grown | (evidence & adjacent)
+                                    if np.array_equal(nxt,grown): break
+                                    grown=nxt
+                                yy,xx=np.nonzero(grown)
+                                left=min(x,int(xx.min())) if xx.size else x
+                                top=min(y,int(yy.min())) if yy.size else y
+                                right=max(x+ww,int(xx.max())+1) if xx.size else x+ww
+                                bottom=max(y+wh,int(yy.max())+1) if yy.size else y+wh
+                                return corner,((x0+left)/width,(y0+top)/height,
+                                    (x0+right)/width,(y0+bottom)/height)
                             return corner
         return None
 
