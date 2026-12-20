@@ -156,6 +156,8 @@ def plan(c, log):
     story = prepare_story(scripts, log)
     from logo_guard_v123 import enabled as logo_enabled, LogoGuard, choose_candidate
     logo_guard = LogoGuard(c, log) if logo_enabled(c) else None
+    from smart_reframe_v133 import enabled as smart_reframe_enabled, SmartReframe
+    smart_reframe = SmartReframe(c, log, logo_guard) if smart_reframe_enabled(c) else None
     fps = int(c['fps'])
 
     # Stable selection for identical inputs, useful for repeatable CapCut edits.
@@ -506,7 +508,7 @@ def plan(c, log):
                     # returning to a source already represented on the timeline.
                     score += 2.5 if video_source_use.get(h, 0) == 0 else 0.0
                     score -= min(1.0, video_source_use.get(h, 0) * 0.15)
-                if (logo_guard is not None or documentary) and kind == 'video':
+                if (logo_guard is not None or documentary or smart_reframe is not None) and kind == 'video':
                     logo_alternatives[src] = sorted(
                         set((l, (l + r) / 2, r)),
                         key=lambda x: (abs(x - start), x)
@@ -520,17 +522,31 @@ def plan(c, log):
                     start
                 ))
 
-            if documentary and kind == 'video':
-                # Evaluate ranked candidates lazily. Try multiple starts within
-                # the same non-overlapping gap before rejecting the source.
+            if (documentary or smart_reframe is not None) and kind == 'video':
+                # Inspect only ranked candidate windows; black frames are
+                # never accepted merely because a crop was possible.
+                fallback = None
                 for item in sorted(candidates, reverse=True)[:8]:
                     score_, gap_, tie_, src_, h_, start_ = item
                     for other in dict.fromkeys([start_, *logo_alternatives.get(src_, [])]):
-                        if logo_guard is not None and not logo_guard.accepts(src_, other, t):
+                        if documentary and not black_guard.accepts(src_, other, t):
                             continue
-                        if black_guard.accepts(src_, other, t):
-                            return score_, gap_, tie_, src_, h_, other
-                return None
+                        if smart_reframe is not None:
+                            decision, crop_plan = smart_reframe.decision(src_, other, t)
+                            if crop_plan and documentary and not black_guard.accepts(src_,other,t,crop=crop_plan['crop']):
+                                decision = "fallback"
+                            if decision == "reject":
+                                continue
+                            if decision == "fallback":
+                                if fallback is None:
+                                    fallback = (score_, gap_, tie_, src_, h_, other)
+                                continue
+                        elif logo_guard is not None and not logo_guard.accepts(src_, other, t):
+                            continue
+                        return score_, gap_, tie_, src_, h_, other
+                if fallback is not None:
+                    log(f"SMART REFRAME: giữ video {fallback[3].name}, không ép crop quá giới hạn.")
+                return fallback
             if logo_guard is not None and kind == 'video':
                 return choose_candidate(candidates, logo_alternatives, t, logo_guard)
             return (
@@ -733,6 +749,10 @@ def plan(c, log):
                 )
             ))
 
+            if kind == 'video' and smart_reframe is not None:
+                plan_ = smart_reframe.planned(src, start, t)
+                if plan_ and (not documentary or black_guard.accepts(src,start,t,crop=plan_['crop'])):
+                    clips[-1]['smart_reframe'] = plan_
             if documentary:
                 clip = clips[-1]
                 clip['documentary_query'] = beat['query']
@@ -838,6 +858,7 @@ def render(c, parts, log, progress):
     )
 
     from auto_reframe_v123 import enabled as reframe_enabled, settings as reframe_settings
+    from smart_reframe_v133 import valid_plan, preview_filter
     framing_cache = {}
 
     fit = (
@@ -864,7 +885,8 @@ def render(c, parts, log, progress):
                 ) / 100
 
                 framing = None
-                if s['type'] == 'video' and reframe_enabled(c) and not s.get('interview_cutaway'):
+                smart_plan = valid_plan(c,s['source'],s.get('smart_reframe'),bool(s.get('interview_cutaway'))) if s['type']=='video' else None
+                if s['type'] == 'video'  and reframe_enabled(c) and not s.get('interview_cutaway'):
                     source = s['source']
                     if source not in framing_cache:
                         try:
@@ -933,6 +955,9 @@ def render(c, parts, log, progress):
                         '-i', s['source']
                     ]
 
+                elif smart_plan:
+                    vf = preview_filter(smart_plan,w,h,fps)
+                    inp = ['-ss',str(s['source_start']),'-i',s['source']]
                 else:
                     zw = max(
                         w,
