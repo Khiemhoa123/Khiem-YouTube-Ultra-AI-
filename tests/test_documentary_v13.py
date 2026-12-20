@@ -97,7 +97,8 @@ class DirectorTests(unittest.TestCase):
             validate(parts,c,lambda _:None)
             preview=doc.preview(c,parts,lambda _:None,seconds=6)
             self.assertEqual(sum(q["frames"] for p in preview for q in p["clips"]),180)
-            result=doc.materialize(c,parts,lambda _:None)
+            from documentary_layouts_v13 import assign_layouts
+            result=doc.materialize(c,assign_layouts(c,parts),lambda _:None)
             self.assertTrue(all(Path(q["source"]).exists() for p in result for q in p["clips"]))
             app.render(c,result,lambda _:None,lambda _:None)
             info=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(t/"out/test.mp4")]))
