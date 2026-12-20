@@ -40,6 +40,30 @@ class DirectorTests(unittest.TestCase):
                 doc.compose(src,dest,kind,"1975" if kind=="event" else "Number five", "Sports",(960,540))
                 with Image.open(dest) as im: self.assertEqual(im.size,(960,540))
 
+    def test_large_foreground_preserves_all_corners(self):
+        # A 4:3 archival image should occupy almost the entire frame height,
+        # yet all four corner markers must survive without cropping.
+        with tempfile.TemporaryDirectory() as t:
+            t=Path(t); src=t/"large.png"
+            im=Image.new("RGB",(400,300),(21,140,230))
+            d=ImageDraw.Draw(im)
+            for x,y in ((0,0),(380,0),(0,280),(380,280)):
+                d.rectangle((x,y,x+19,y+19),fill=(245,19,38))
+            im.save(src)
+            for layout,minimum in (("film",.83),("archive",.90),("album",.85)):
+                dest=t/(layout+".png")
+                doc.compose(src,dest,layout,"","Classic",(960,540))
+                with Image.open(dest) as frame:
+                    pixels=frame.load()
+                    coords=[(x,y) for y in range(frame.height) for x in range(frame.width)
+                            if pixels[x,y]==(245,19,38)]
+                    self.assertTrue(coords,layout)
+                    ys=[p[1] for p in coords]; xs=[p[0] for p in coords]
+                    self.assertGreater((max(ys)-min(ys)+1)/frame.height,minimum)
+                    for xx in (min(xs),max(xs)):
+                        for yy in (min(ys),max(ys)):
+                            self.assertTrue(any(abs(x-xx)<6 and abs(y-yy)<6 for x,y in coords),layout)
+
     def test_plan_and_mp4(self):
         with tempfile.TemporaryDirectory() as root:
             t=Path(root)
