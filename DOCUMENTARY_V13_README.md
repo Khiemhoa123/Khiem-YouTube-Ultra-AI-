@@ -19,3 +19,9 @@ Based on verified V12.3.1 Auto Reframe source. The previous modes stay available
 - Đồ họa là PNG đã ghép, vẫn chỉnh được thời điểm, thời lượng, vị trí clip trong CapCut; không sửa từng chữ như text layer native. Nên kiểm tra xem ảnh và nội dung thẻ có thực sự khớp trước khi đăng. Mặc định cắt thẳng theo nhịp câu, chưa tự sinh nhạc, chưa nhận diện khuôn mặt, chưa áp dụng AI tăng nét/khử nhiễu.
 - Không tìm cách xóa watermark; dùng tư liệu có quyền sử dụng. Nguồn không đủ sẽ có cảnh báo hoặc dừng thay vì tự bịa.
 - Kiểm thử Linux bằng tư liệu tổng hợp: 5 tests, có sinh MP4 thật (CPU) và kiểm tra duration/streams. Chưa thử GUI, GPU NVIDIA và CapCut trên Windows.
+
+## V13.0.1 – Smooth MP4 preview
+- Chỉ sửa render MP4/Xem thử 60 giây của Tab 07: thay zoompan làm tròn vùng crop bằng phép biến đổi phối cảnh tọa độ số thực, nội suy cubic từng frame ở 30 FPS. Giữ endpoints zoom giống preset 105%, không đổi bố cục hay thuật toán lập timeline.
+- CapCut xuất dự án bằng nguyên mã capcut.py đã dùng trong Beta 1. Không thay keyframe native đang chạy tốt.
+- Preview/MP4 mới mang hậu tố _SmoothZoom để đối chiếu với file cũ. Cache timeline vẫn dùng được nếu đầu vào không đổi.
+- Kiểm thử nhân tạo kiểm tra dịch chuyển điểm ảnh đều, 90 frame/3 giây, và tạo MP4 có tiếng hình đúng duration. Chưa thử GPU/FFmpeg Windows và video thật của người dùng.
