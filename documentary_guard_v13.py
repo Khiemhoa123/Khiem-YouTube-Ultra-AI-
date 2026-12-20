@@ -18,18 +18,23 @@ class Guard:
         self.log = log
         self.results = {}
 
-    def accepts(self, source, start, duration):
+    def accepts(self, source, start, duration, crop=None):
         path = Path(source)
-        key = (str(path), round(start, 6), round(duration, 6))
+        key = (str(path), round(start, 6), round(duration, 6), tuple(crop) if crop else None)
         if key not in self.results:
             reason = ""
             try:
                 # Sample every decoded source frame, not only CLIP's few stills.
                 # Small grayscale frames keep RAM and decode output modest.
+                vf = f"scale={_W}:{_H},format=gray"
+                if crop:
+                    l,t,r,b=map(float,crop)
+                    vf=(f"crop=trunc(iw*{r-l:.9f}/2)*2:trunc(ih*{b-t:.9f}/2)*2:"
+                        f"trunc(iw*{l:.9f}/2)*2:trunc(ih*{t:.9f}/2)*2,"+vf)
                 run = subprocess.run(
                     ["ffmpeg", "-v", "error", "-ss", str(start), "-i", str(path),
                      "-t", str(duration), "-map", "0:v:0", "-an",
-                     "-vf", f"scale={_W}:{_H},format=gray", "-vsync", "0",
+                     "-vf", vf, "-vsync", "0",
                      "-threads", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
                     capture_output=True, timeout=max(25, duration * 4),
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -57,7 +62,7 @@ class Guard:
                 reason = "lỗi giải mã: " + str(e)
             self.results[key] = not reason
             if reason:
-                self.log(f"BLACK GUARD: bỏ {path.name} tại {start:.2f}s ({duration:.2f}s): {reason}.")
+                self.log(f"BLACK GUARD: bỏ {'khung crop của ' if crop else ''}{path.name} tại {start:.2f}s ({duration:.2f}s): {reason}.")
         return self.results[key]
 
     def image_ok(self, source):
